@@ -108,6 +108,7 @@ class ConnectionBarWidget extends StatelessWidget {
                 customEffectRepository:
                     editorController.customEffectRepository ??
                     connectionController.customEffectRepository,
+                flstBackupRepository: connectionController.flstBackupRepository,
                 storageRootPath: storageRootPath,
               ),
             );

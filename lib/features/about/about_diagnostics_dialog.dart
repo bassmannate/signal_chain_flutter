@@ -7,9 +7,12 @@ import 'package:flutter/services.dart';
 import '../../core/app_info.dart';
 import '../../core/diagnostics/app_diagnostics_log.dart';
 import '../../core/midi/composite_midi_transport.dart';
+import '../../core/storage/app_storage_paths.dart';
 import '../../core/storage/custom_effect_repository.dart';
 import '../../core/storage/file_system_custom_effect_repository.dart';
+import '../../core/storage/file_system_flst_backup_repository.dart';
 import '../../core/storage/file_system_patch_library_repository.dart';
+import '../../core/storage/flst_backup_repository.dart';
 import '../connection/device_connection_controller.dart';
 import '../library/patch_library_controller.dart';
 import '../theme/studio_theme.dart';
@@ -52,6 +55,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
   final DeviceConnectionController connectionController;
   final PatchLibraryController? libraryController;
   final CustomEffectRepository? customEffectRepository;
+  final FlstBackupRepository? flstBackupRepository;
   final String? storageRootPath;
   final AppDiagnosticsLog diagnosticsLog;
   final int initialTabIndex;
@@ -61,6 +65,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
     required this.connectionController,
     this.libraryController,
     this.customEffectRepository,
+    this.flstBackupRepository,
     this.storageRootPath,
     AppDiagnosticsLog? diagnosticsLog,
     this.initialTabIndex = 0,
@@ -72,6 +77,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
     required DeviceConnectionController connectionController,
     PatchLibraryController? libraryController,
     CustomEffectRepository? customEffectRepository,
+    FlstBackupRepository? flstBackupRepository,
     String? storageRootPath,
     AppDiagnosticsLog? diagnosticsLog,
     int initialTabIndex = 0,
@@ -82,6 +88,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
         connectionController: connectionController,
         libraryController: libraryController,
         customEffectRepository: customEffectRepository,
+        flstBackupRepository: flstBackupRepository,
         storageRootPath: storageRootPath,
         diagnosticsLog: diagnosticsLog,
         initialTabIndex: initialTabIndex,
@@ -98,6 +105,12 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
   _LogFilter _selectedFilter = _LogFilter.all;
   bool _autoScroll = true;
   int _lastObservedEntryCount = -1;
+  int? _flstBackupCount;
+  int? _zd2BackupCount;
+
+  FlstBackupRepository? get _backupRepository =>
+      widget.flstBackupRepository ??
+      widget.connectionController.flstBackupRepository;
 
   @override
   void initState() {
@@ -106,6 +119,23 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
     widget.diagnosticsLog.addListener(_onLogUpdated);
     if (widget.initialTabIndex == 1 && _autoScroll) {
       _scheduleScrollToBottom();
+    }
+    _loadBackupCounts();
+  }
+
+  Future<void> _loadBackupCounts() async {
+    final repo = _backupRepository;
+    if (repo == null) return;
+    try {
+      final flst = await repo.listBackups();
+      final zd2 = await repo.listZd2Backups();
+      if (!mounted) return;
+      setState(() {
+        _flstBackupCount = flst.length;
+        _zd2BackupCount = zd2.length;
+      });
+    } catch (_) {
+      // Ignore best-effort backup count read errors.
     }
   }
 
@@ -214,6 +244,26 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
     return 'In-memory (session only)';
   }
 
+  String _resolveBackupsStorageSummary() {
+    final repo = _backupRepository;
+    String basePath;
+    if (repo is FileSystemFlstBackupRepository) {
+      basePath = repo.backupsDir.parent.path;
+    } else {
+      final explicitRoot = widget.storageRootPath?.trim();
+      if (explicitRoot != null && explicitRoot.isNotEmpty) {
+        basePath =
+            AppStoragePaths.fromRoot(Directory(explicitRoot)).flstBackupsDir.parent.path;
+      } else {
+        basePath = 'In-memory (session only)';
+      }
+    }
+    if (_flstBackupCount != null && _zd2BackupCount != null) {
+      return '$basePath ($_flstBackupCount FLST, $_zd2BackupCount .ZD2)';
+    }
+    return basePath;
+  }
+
   String _buildEnvironmentHeader() {
     final conn = widget.connectionController;
     final lines = <String>[
@@ -227,6 +277,7 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
       'Storage Root: ${_resolveStorageRootPath()}',
       'Presets Storage: ${_resolvePresetsPath()}',
       'Custom Effects Storage: ${_resolveCustomEffectsPath()}',
+      'Backups Storage: ${_resolveBackupsStorageSummary()}',
     ];
     return lines.join('\n');
   }
@@ -544,6 +595,11 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
                     _SummaryRow(
                       label: 'Custom .ZD2 Path',
                       value: _resolveCustomEffectsPath(),
+                      monospace: true,
+                    ),
+                    _SummaryRow(
+                      label: 'Backups Storage',
+                      value: _resolveBackupsStorageSummary(),
                       monospace: true,
                     ),
                   ],

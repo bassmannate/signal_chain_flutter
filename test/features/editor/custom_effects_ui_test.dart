@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -7,6 +8,8 @@ import 'package:signal_chain_flutter/core/import/import_file_system.dart';
 import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
 import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
+import 'package:signal_chain_flutter/core/storage/flst_backup_repository.dart';
+import 'package:signal_chain_flutter/core/zd2/zd2_parser.dart';
 import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
 import 'package:signal_chain_flutter/features/editor/custom_effects_dialog.dart';
 import 'package:signal_chain_flutter/features/editor/effect_bank_palette_widget.dart';
@@ -20,8 +23,11 @@ import 'package:signal_chain_flutter/models/effect_slot.dart';
 import 'package:signal_chain_flutter/models/parameter_descriptor.dart';
 import 'package:signal_chain_flutter/models/patch.dart';
 import 'package:signal_chain_flutter/protocols/catalogs/effect_catalog.dart';
+import 'package:signal_chain_flutter/protocols/zoom_file_transfer_service.dart';
+import 'package:signal_chain_flutter/protocols/zoom_onboard_effect_manager.dart';
 
 import '../../core/zd2/flst_seq_parser_test.dart';
+import '../../helpers/mock_zoom_flash_device.dart';
 
 Uint8List _makeZd2Bytes({
   required int effectId,
@@ -660,5 +666,636 @@ void main() {
       },
     );
   });
+
+  group('CustomEffectsDialog Onboard .ZD2 Management & Backups', () {
+    const zoomPort = MidiPortDescriptor(
+      id: 'zoom_ms60bp_onboard',
+      name: 'ZOOM MS-60B+',
+      manufacturer: 'Zoom Corporation',
+      isInput: true,
+      isOutput: true,
+    );
+
+    Uint8List buildDefaultFlst({bool includeBlank = false}) {
+      return buildSyntheticFlstSeq(
+        deviceName: 'MS-60B+',
+        groups: [
+          (
+            groupByte: 0x01,
+            includeCloseMarker: true,
+            entries: [
+              if (includeBlank)
+                (
+                  filename: 'BLANK.ZD2',
+                  version: '1.00',
+                  effectId: 0x01000001,
+                  installed: true,
+                ),
+              (
+                filename: 'COMP.ZD2',
+                version: '1.00',
+                effectId: 0x01000010,
+                installed: true,
+              ),
+            ],
+          ),
+          (
+            groupByte: 0x03,
+            includeCloseMarker: true,
+            entries: const [
+              (
+                filename: 'TB_MK15.ZD2',
+                version: '1.00',
+                effectId: 0x030000E0,
+                installed: true,
+              ),
+            ],
+          ),
+          (
+            groupByte: 0x04,
+            includeCloseMarker: true,
+            entries: const [],
+          ),
+        ],
+      );
+    }
+
+    testWidgets(
+      'renders flash storage bar with warning/critical thresholds and locks mutating actions during active transfer',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+        h.transport.setVirtualZoomFiles({'FLST_SEQ.ZT2': buildDefaultFlst()});
+        // Below 100 KiB critical threshold
+        h.transport.setVirtualZoomFlashStorage(
+          totalBytes: 1024 * 1024,
+          freeBytes: 80 * 1024,
+        );
+
+        final holdInstall = Completer<ZoomEffectInstallResult>();
+        final fakeManager = _StubOnboardEffectManager(
+          fileTransferService: ZoomFileTransferService(transport: h.transport),
+          backupRepository: backupRepo,
+          onInstall: ({onProgress}) {
+            onProgress?.call(
+              const ZoomEffectOperationProgress(
+                stage: 'uploading_zd2',
+                message: 'Uploading MY_NAM.ZD2 (50%)...',
+                fraction: 0.5,
+              ),
+            );
+            return holdInstall.future;
+          },
+        );
+        h.connection.setOnboardEffectManager(fakeManager);
+
+        addTearDown(() async {
+          if (!holdInstall.isCompleted) {
+            holdInstall.completeError(
+              const ZoomEffectSafetyException(
+                code: ZoomEffectSafetyErrorCode.flstWriteFailed,
+                message: 'Aborted in tearDown',
+                rolledBack: true,
+              ),
+            );
+          }
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Critical flash bar rendered
+        expect(
+          find.byKey(const Key('custom_effects_flash_storage_bar')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('80.0 KB free'), findsOneWidget);
+        expect(
+          find.textContaining('below the 100 KiB safety floor'),
+          findsOneWidget,
+        );
+        final progressBar = tester.widget<LinearProgressIndicator>(
+          find.byKey(const Key('custom_effects_flash_progress')),
+        );
+        expect(progressBar.color, equals(StudioTheme.colorDisconnected));
+
+        // Start an in-flight install -> live transfer banner appears and mutating controls disable
+        final zd2Bytes = _makeZd2Bytes(
+          effectId: 0x04000999,
+          name: 'MY NAM',
+        );
+        unawaited(
+          h.connection
+              .installEffectOnPedal(
+                filename: 'MY_NAM.ZD2',
+                zd2Bytes: zd2Bytes,
+              )
+              .catchError((_) => throw StateError('ignored')),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const Key('custom_effects_transfer_banner')),
+          findsOneWidget,
+        );
+        expect(find.text('Uploading MY_NAM.ZD2 (50%)...'), findsOneWidget);
+        final transferProgress = tester.widget<LinearProgressIndicator>(
+          find.byKey(const Key('custom_effects_transfer_progress')),
+        );
+        expect(transferProgress.value, equals(0.5));
+
+        final rescanBtn = tester.widget<OutlinedButton>(
+          find.byKey(const Key('custom_effects_rescan_pedal_button')),
+        );
+        expect(rescanBtn.onPressed, isNull);
+        final installFileBtn = tester.widget<ElevatedButton>(
+          find.byKey(const Key('onboard_install_file_button')),
+        );
+        expect(installFileBtn.onPressed, isNull);
+        final removeCompBtn = tester.widget<IconButton>(
+          find.byKey(const Key('remove_onboard_effect_COMP.ZD2')),
+        );
+        expect(removeCompBtn.onPressed, isNull);
+      },
+    );
+
+    testWidgets(
+      'installs a cached custom .ZD2 from Local Library via confirmation dialog and updates onboard list',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+        MockZoomFlashDevice(
+          transport: h.transport,
+          initialFiles: {'FLST_SEQ.ZT2': buildDefaultFlst()},
+          totalBytes: 4 * 1024 * 1024,
+        );
+
+        final zd2Bytes = _makeZd2Bytes(
+          effectId: 0x04000999,
+          name: 'MY NAM',
+          version: '1.20',
+        );
+        final parsed = Zd2Parser.parse(zd2Bytes, sourceFilename: 'MY_NAM.ZD2');
+        final entry = CustomEffectEntry.fromParsedZd2(parsed);
+        await h.customRepo.upsert(entry, rawBytes: zd2Bytes);
+        EffectCatalogRegistry.registerCustomEffect(
+          entry.toEffectDefinition(),
+          generation: entry.generation,
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Local Library tab and tap Install to Pedal on MY NAM
+        await tester.tap(find.byKey(const Key('custom_effects_tab_local')));
+        await tester.pumpAndSettle();
+
+        final installBtn = find.byKey(
+          const Key('install_local_effect_0x04000999'),
+        );
+        expect(installBtn, findsOneWidget);
+        await tester.ensureVisible(installBtn);
+        await tester.tap(installBtn);
+        await tester.pumpAndSettle();
+
+        // Confirmation dialog shows preview details & safety notice
+        expect(
+          find.byKey(const Key('install_confirm_dialog')),
+          findsOneWidget,
+        );
+        expect(find.text('MY_NAM.ZD2'), findsOneWidget);
+        expect(
+          find.textContaining('FLST_SEQ.ZT2 (and any overwritten .ZD2)'),
+          findsOneWidget,
+        );
+
+        // Confirm install
+        await tester.tap(
+          find.byKey(const Key('confirm_install_to_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('onboard_operation_success_banner')),
+          findsOneWidget,
+        );
+
+        // Switch back to Pedal Onboard tab -> MY_NAM.ZD2 is now listed!
+        await tester.tap(find.byKey(const Key('custom_effects_tab_pedal')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('onboard_effect_item_MY_NAM.ZD2')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('1 stock • 1 cross-model • 1 custom'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'removes stock onboard effect after stock warning, saves .ZD2 backup, and protects BLANK.ZD2',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+        final compBytes = _makeZd2Bytes(
+          effectId: 0x01000010,
+          name: 'DYN Comp',
+        );
+        MockZoomFlashDevice(
+          transport: h.transport,
+          initialFiles: {
+            'FLST_SEQ.ZT2': buildDefaultFlst(includeBlank: true),
+            'COMP.ZD2': compBytes,
+          },
+          totalBytes: 4 * 1024 * 1024,
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Protected BLANK.ZD2 remove button is disabled
+        final blankRemoveBtn = tester.widget<IconButton>(
+          find.byKey(const Key('remove_onboard_effect_BLANK.ZD2')),
+        );
+        expect(blankRemoveBtn.onPressed, isNull);
+
+        // Tap Remove on stock COMP.ZD2
+        final removeCompBtn = find.byKey(
+          const Key('remove_onboard_effect_COMP.ZD2'),
+        );
+        await tester.ensureVisible(removeCompBtn);
+        await tester.tap(removeCompBtn);
+        await tester.pumpAndSettle();
+
+        // Confirmation dialog displays explicit stock-effect factory reset warning
+        expect(find.byKey(const Key('remove_confirm_dialog')), findsOneWidget);
+        expect(find.byKey(const Key('remove_stock_warning')), findsOneWidget);
+        expect(
+          find.textContaining('do NOT restore deleted stock .ZD2 files'),
+          findsOneWidget,
+        );
+
+        // Confirm removal
+        await tester.tap(
+          find.byKey(const Key('confirm_remove_from_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        // COMP.ZD2 removed from onboard list
+        expect(
+          find.byKey(const Key('onboard_effect_item_COMP.ZD2')),
+          findsNothing,
+        );
+
+        // Switch to Backups tab -> both FLST_SEQ.ZT2 and COMP.ZD2 backup are visible
+        await tester.tap(find.byKey(const Key('custom_effects_tab_backups')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('flst_backups_list')), findsOneWidget);
+        expect(find.byKey(const Key('zd2_backups_list')), findsOneWidget);
+        expect(find.text('COMP.ZD2'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'restores an FLST_SEQ.ZT2 snapshot from the Backups view',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+
+        final currentFlst = buildDefaultFlst();
+        final snapshotFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'COMP.ZD2',
+                  version: '1.00',
+                  effectId: 0x01000010,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x03,
+              includeCloseMarker: true,
+              entries: [],
+            ),
+            (
+              groupByte: 0x04,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'REST_FX.ZD2',
+                  version: '1.00',
+                  effectId: 0x04000888,
+                  installed: true,
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final savedBackup = await backupRepo.saveBackup(
+          modelName: 'MS-60B+',
+          bytes: snapshotFlst,
+          timestamp: DateTime.utc(2026, 5, 1, 12, 0, 0),
+        );
+
+        MockZoomFlashDevice(
+          transport: h.transport,
+          initialFiles: {'FLST_SEQ.ZT2': currentFlst},
+          totalBytes: 4 * 1024 * 1024,
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+                initialTabIndex: 2,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final restoreBtn = find.byKey(
+          Key('restore_flst_backup_${savedBackup.filename}'),
+        );
+        expect(restoreBtn, findsOneWidget);
+        await tester.ensureVisible(restoreBtn);
+        await tester.tap(restoreBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('restore_flst_confirm_dialog')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('pre-restore backup'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('confirm_restore_flst_button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('onboard_operation_success_banner')),
+          findsOneWidget,
+        );
+        // Pre-restore backup was also saved (total 2 backups now)
+        expect((await backupRepo.listBackups()).length, equals(2));
+
+        // Onboard list reflects restored snapshot (REST_FX.ZD2 present)
+        await tester.tap(find.byKey(const Key('custom_effects_tab_pedal')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('onboard_effect_item_REST_FX.ZD2')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'displays rollback status clearly when an onboard operation throws ZoomEffectSafetyException',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+        h.transport.setVirtualZoomFiles({'FLST_SEQ.ZT2': buildDefaultFlst()});
+        h.transport.setVirtualZoomFlashStorage(
+          totalBytes: 4 * 1024 * 1024,
+          freeBytes: 2 * 1024 * 1024,
+        );
+
+        final fakeManager = _StubOnboardEffectManager(
+          fileTransferService: ZoomFileTransferService(transport: h.transport),
+          backupRepository: backupRepo,
+          onRemove: () async {
+            throw const ZoomEffectSafetyException(
+              code: ZoomEffectSafetyErrorCode.flstVerificationFailed,
+              message: 'Read-back verification failed after writing FLST_SEQ.ZT2.',
+              rolledBack: true,
+            );
+          },
+        );
+        h.connection.setOnboardEffectManager(fakeManager);
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('remove_onboard_effect_COMP.ZD2')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('confirm_remove_from_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('onboard_operation_error_dialog')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Read-back verification failed'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Automatic FLST_SEQ.ZT2 rollback succeeded'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('About & Diagnostics'),
+          findsOneWidget,
+        );
+      },
+    );
+  });
+}
+
+class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
+  final Future<ZoomEffectInstallResult> Function({
+    void Function(ZoomEffectOperationProgress)? onProgress,
+  })? onInstall;
+  final Future<ZoomEffectRemoveResult> Function()? onRemove;
+
+  const _StubOnboardEffectManager({
+    required super.fileTransferService,
+    required super.backupRepository,
+    this.onInstall,
+    this.onRemove,
+  });
+
+  @override
+  Future<ZoomEffectInstallResult> installEffect({
+    required String filename,
+    required Uint8List zd2Bytes,
+    required DeviceFamily activeFamily,
+    bool allowOverwrite = false,
+    void Function(ZoomEffectOperationProgress)? onProgress,
+    void Function(bool suppressed)? onSuppressLiveDispatch,
+    bool Function()? isCancelled,
+  }) {
+    if (onInstall != null) {
+      return onInstall!(onProgress: onProgress);
+    }
+    return super.installEffect(
+      filename: filename,
+      zd2Bytes: zd2Bytes,
+      activeFamily: activeFamily,
+      allowOverwrite: allowOverwrite,
+      onProgress: onProgress,
+      onSuppressLiveDispatch: onSuppressLiveDispatch,
+      isCancelled: isCancelled,
+    );
+  }
+
+  @override
+  Future<ZoomEffectRemoveResult> removeEffect({
+    required int intEffectId,
+    required DeviceFamily activeFamily,
+    bool allowMissingFileCleanup = false,
+    void Function(ZoomEffectOperationProgress)? onProgress,
+    void Function(bool suppressed)? onSuppressLiveDispatch,
+    bool Function()? isCancelled,
+  }) {
+    if (onRemove != null) {
+      return onRemove!();
+    }
+    return super.removeEffect(
+      intEffectId: intEffectId,
+      activeFamily: activeFamily,
+      allowMissingFileCleanup: allowMissingFileCleanup,
+      onProgress: onProgress,
+      onSuppressLiveDispatch: onSuppressLiveDispatch,
+      isCancelled: isCancelled,
+    );
+  }
 }
 

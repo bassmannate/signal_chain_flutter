@@ -1,12 +1,29 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 2B Complete (Transactional `ZoomOnboardEffectManager`, Controller Wiring & Fault-Injection Rollback Tests)  
-**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 2B Completed  
+**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 3 Complete (Onboard `.ZD2` Management UI, Backup/Restore Escape Hatch, Diagnostics Updates, Widget Tests & Docs — version bump to `1.4.0+5` deferred until hardware verification)  
+**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 3 Completed  
 **Last Updated:** 2026-11-29
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 3: Onboard `.ZD2` Management UI, Backups Escape Hatch, Diagnostics & Documentation
+*Status:* **Completed** *(Version bump to `1.4.0+5` held pending physical MS-60B+ hardware verification)*
+- [x] **Onboard `.ZD2` Management UI (`lib/features/editor/custom_effects_dialog.dart`, `effect_bank_palette_widget.dart`, `effect_picker_dialog.dart`):**
+  * Reorganized `CustomEffectsDialog` into a responsive three-tab layout (**Pedal Onboard** / **Local Library** / **Backups**) with a persistent **Pedal Status Header** when connected to Zoom `0x6E` hardware showing onboard counts (`stock • cross-model • custom`), visual **Flash Storage** gauge (`used / free / total`, amber `< 256 KiB`, red `< 100 KiB`), live transfer progress banner (`LinearProgressIndicator`), and global mutating-action locks while `isMidiTransferActive` is held.
+  * Added **Pedal Onboard** searchable/tier-filterable (`All`, `Stock`, `Cross-Model`, `Custom`) effect inventory, **Install .ZD2 File...** picker flow, **Install Confirmation Dialog** (8.3 uppercase validation, strict generation compatibility, projected free flash vs. `100 KiB` floor, overwrite checkbox & collision guards, local backup notice), **Remove Confirmation Dialog** (explicit Zoom MS+ factory-reset warning for Stock effects + backup reassurance), and disabled lock state for protected system files (`FLST_SEQ.ZT2`, `BLANK.ZD2`, `BYPASS.ZD2`, `GUARD.ZT2`).
+  * Preserved **Local Library** import/delete/undo workflows and added per-row **Install to Pedal** buttons gated on cached `.ZD2` binary availability, generation match, and transfer lock with descriptive tooltips.
+  * Added **Backups** escape hatch listing immutable `FLST_SEQ.ZT2` snapshots (**Restore to Pedal** with pre-restore backup confirmation) and `.ZD2` backups (**Re-install to Pedal** via Install Confirmation Dialog), plus structured error/rollback feedback dialogs for `ZoomEffectSafetyException` (`rolledBack == true/false`) and `ZoomFileTransferException`.
+- [x] **Diagnostics Backup Storage Context (`lib/features/about/about_diagnostics_dialog.dart`, `lib/features/connection/connection_bar_widget.dart`):**
+  * Surfaced `Backups Storage` path and live backup counts (`X FLST, Y .ZD2`) in the Environment & Hardware Summary card and clipboard diagnostics export.
+- [x] **Widget Tests & Documentation (`test/features/editor/custom_effects_ui_test.dart`, `test/features/about/about_diagnostics_dialog_test.dart`, `README.md`, `STATUS.md`):**
+  * Added focused widget tests covering flash storage thresholds and transfer-lock disabling, cached `.ZD2` install flow, stock removal with factory-reset warning and `.ZD2` backup creation, protected `BLANK.ZD2` guard, `FLST_SEQ.ZT2` backup restore, `ZoomEffectSafetyException` rollback reporting, and `Backups Storage` diagnostics display/export.
+  * Documented Onboard Zoom `.ZD2` Effect Management, safety guards, local backup paths, and the MS+ factory-reset stock-effect caveat in `README.md`.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **547 passing tests** (0 failures).
+
+---
 
 ### 🟢 Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 2B: Transactional `ZoomOnboardEffectManager`, Controller Wiring & Rollback Verification
 *Status:* **Completed** *(Zero UI changes — Phase 3 will wire the UI)*

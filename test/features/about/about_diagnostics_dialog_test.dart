@@ -7,7 +7,9 @@ import 'package:signal_chain_flutter/core/app_info.dart';
 import 'package:signal_chain_flutter/core/diagnostics/app_diagnostics_log.dart';
 import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
+import 'package:signal_chain_flutter/core/storage/app_storage_paths.dart';
 import 'package:signal_chain_flutter/core/storage/file_system_custom_effect_repository.dart';
+import 'package:signal_chain_flutter/core/storage/file_system_flst_backup_repository.dart';
 import 'package:signal_chain_flutter/core/storage/file_system_patch_library_repository.dart';
 import 'package:signal_chain_flutter/core/storage/in_memory_patch_library_repository.dart';
 import 'package:signal_chain_flutter/features/about/about_diagnostics_dialog.dart';
@@ -121,6 +123,22 @@ void main() {
         final customRepo = FileSystemCustomEffectRepository.inDirectory(
           customDir,
         );
+        final storagePaths = AppStoragePaths.fromRoot(tempDir);
+        final backupRepo = FileSystemFlstBackupRepository(
+          backupsDir: storagePaths.flstBackupsDir,
+          zd2BackupsDir: storagePaths.zd2BackupsDir,
+        );
+        await tester.runAsync(() async {
+          await backupRepo.saveBackup(
+            modelName: 'MS-60B+',
+            bytes: Uint8List.fromList([1, 2, 3, 4]),
+          );
+          await backupRepo.saveZd2Backup(
+            modelName: 'MS-60B+',
+            zd2Filename: 'COMP.ZD2',
+            bytes: Uint8List.fromList([5, 6, 7, 8]),
+          );
+        });
 
         await tester.pumpWidget(
           wrapWithApp(
@@ -128,10 +146,20 @@ void main() {
               connectionController: connection,
               libraryController: libraryController,
               customEffectRepository: customRepo,
+              flstBackupRepository: backupRepo,
               diagnosticsLog: log,
             ),
           ),
         );
+        for (int i = 0;
+            i < 25 &&
+                find.textContaining('(1 FLST, 1 .ZD2)').evaluate().isEmpty;
+            i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
         await tester.pumpAndSettle();
 
         expect(find.text(AppInfo.appName), findsOneWidget);
@@ -160,6 +188,17 @@ void main() {
         expect(find.text(tempDir.path), findsOneWidget);
         expect(find.text(presetsDir.path), findsOneWidget);
         expect(find.text(customRepo.storageFile.path), findsOneWidget);
+        expect(find.text('Backups Storage'), findsOneWidget);
+        final backupsTextFinder = find.textContaining(
+          storagePaths.flstBackupsDir.parent.path,
+        );
+        expect(backupsTextFinder, findsOneWidget);
+        final actualBackupsText =
+            tester.widget<EditableText>(backupsTextFinder).controller.text;
+        expect(
+          actualBackupsText,
+          equals('${storagePaths.flstBackupsDir.parent.path} (1 FLST, 1 .ZD2)'),
+        );
       },
     );
 
@@ -249,6 +288,10 @@ void main() {
         expect(
           copiedClipboardText,
           contains('Storage Root: /data/user/0/app/files'),
+        );
+        expect(
+          copiedClipboardText,
+          contains('Backups Storage: /data/user/0/app/files/backups'),
         );
         expect(
           copiedClipboardText,

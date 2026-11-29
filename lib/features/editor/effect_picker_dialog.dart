@@ -485,6 +485,10 @@ class _EffectPickerDialogState extends State<EffectPickerDialog> {
                       onPressed: () => CustomEffectsDialog.show(
                         context: context,
                         editorController: widget.editorController!,
+                        backupRepository: widget
+                            .editorController!
+                            .connectionController
+                            .flstBackupRepository,
                       ),
                     ),
                   TextButton(

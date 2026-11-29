@@ -6,13 +6,46 @@ import 'package:flutter/material.dart';
 
 import '../../core/import/import_file_system.dart';
 import '../../core/storage/custom_effect_repository.dart';
+import '../../core/storage/flst_backup_repository.dart';
+import '../../core/zd2/flst_seq_parser.dart';
 import '../../core/zd2/zd2_parser.dart';
 import '../../models/device_family.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
 import '../../protocols/zoom_file_transfer_service.dart';
+import '../../protocols/zoom_onboard_effect_manager.dart';
+import '../connection/device_connection_controller.dart';
 import '../theme/horizontal_mouse_scroll_view.dart';
 import '../theme/studio_theme.dart';
 import 'patch_editor_controller.dart';
+
+enum _CustomEffectsTab {
+  pedalOnboard('Pedal Onboard'),
+  localLibrary('Local Library'),
+  backups('Backups');
+
+  final String label;
+  const _CustomEffectsTab(this.label);
+}
+
+enum _OnboardTier {
+  stock('Stock', 'STOCK'),
+  crossModel('Cross-Model', 'CROSS-MODEL'),
+  custom('Custom', 'CUSTOM');
+
+  final String label;
+  final String badgeLabel;
+  const _OnboardTier(this.label, this.badgeLabel);
+}
+
+enum _OnboardFilter {
+  all('All'),
+  stock('Stock'),
+  crossModel('Cross-Model'),
+  custom('Custom');
+
+  final String label;
+  const _OnboardFilter(this.label);
+}
 
 class _Zd2ImportOutcome {
   final String filename;
@@ -26,23 +59,42 @@ class _Zd2ImportOutcome {
   });
 }
 
-/// Dialog for managing and importing local Zoom `.ZD2` (`ZDLF`) custom effects.
-///
-/// Uses the zero-dependency [ImportFileSystem] browser so users can select one
-/// or multiple `.zd2`/`.ZD2` files, inspect registered custom effects, and remove
-/// them with undo-safe restoration.
+class _OnboardEffectRowData {
+  final FlstEffectEntry entry;
+  final String normalizedId;
+  final String displayName;
+  final _OnboardTier tier;
+  final bool isProtected;
+
+  const _OnboardEffectRowData({
+    required this.entry,
+    required this.normalizedId,
+    required this.displayName,
+    required this.tier,
+    required this.isProtected,
+  });
+}
+
+/// Dialog for managing Zoom `.ZD2` (`ZDLF`) effects across three views:
+/// - **Pedal Onboard**: Live onboard inventory, flash storage gauge, install & remove.
+/// - **Local Library**: Local `.ZD2` import, cached binary status, install to pedal, delete & undo.
+/// - **Backups**: Immutable `FLST_SEQ.ZT2` restore and `.ZD2` re-install escape hatch.
 class CustomEffectsDialog extends StatefulWidget {
   final PatchEditorController editorController;
   final CustomEffectRepository? repository;
+  final FlstBackupRepository? backupRepository;
   final ImportFileSystem? fileSystemOverride;
   final String? initialDirectoryOverride;
+  final int? initialTabIndex;
 
   const CustomEffectsDialog({
     super.key,
     required this.editorController,
     this.repository,
+    this.backupRepository,
     this.fileSystemOverride,
     this.initialDirectoryOverride,
+    this.initialTabIndex,
   });
 
   /// Opens [CustomEffectsDialog] modally.
@@ -50,16 +102,20 @@ class CustomEffectsDialog extends StatefulWidget {
     required BuildContext context,
     required PatchEditorController editorController,
     CustomEffectRepository? repository,
+    FlstBackupRepository? backupRepository,
     ImportFileSystem? fileSystemOverride,
     String? initialDirectoryOverride,
+    int? initialTabIndex,
   }) {
     return showDialog<void>(
       context: context,
       builder: (context) => CustomEffectsDialog(
         editorController: editorController,
         repository: repository,
+        backupRepository: backupRepository,
         fileSystemOverride: fileSystemOverride,
         initialDirectoryOverride: initialDirectoryOverride,
+        initialTabIndex: initialTabIndex,
       ),
     );
   }
@@ -70,12 +126,26 @@ class CustomEffectsDialog extends StatefulWidget {
 
 class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   static const Set<String> _zd2Extensions = {'.zd2'};
+  static const int _flashWarningThresholdBytes = 256 * 1024;
+  static const int _flashErrorThresholdBytes =
+      ZoomFlashSafetyPolicy.minFreeSpaceBytes;
 
   late final ImportFileSystem _fileSystem;
+  late _CustomEffectsTab _activeTab;
+
   CustomEffectRepository? get _repository =>
       widget.repository ?? widget.editorController.customEffectRepository;
 
-  bool _showFilePicker = false;
+  FlstBackupRepository? get _backupRepository =>
+      widget.backupRepository ??
+      widget.editorController.connectionController.flstBackupRepository;
+
+  DeviceConnectionController get _connection =>
+      widget.editorController.connectionController;
+
+  // Embedded file picker state (shared by Local Library import and Pedal Onboard install)
+  bool _showLocalFilePicker = false;
+  bool _showOnboardFilePicker = false;
   bool _isBusy = false;
   bool _filterZd2Only = true;
   String _currentDir = '';
@@ -84,10 +154,24 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   List<ImportFsEntry> _dirEntries = const [];
   final Set<String> _selectedFilePaths = {};
 
+  // Local Library state
   List<CustomEffectEntry> _entries = const [];
+  Map<String, bool> _hasBinaryByStorageKey = const {};
   List<_Zd2ImportOutcome> _importOutcomes = const [];
   CustomEffectEntry? _lastRemovedEntry;
   Uint8List? _lastRemovedBinaryBytes;
+
+  // Pedal Onboard state
+  final TextEditingController _onboardSearchController =
+      TextEditingController();
+  String _onboardSearchQuery = '';
+  _OnboardFilter _onboardFilter = _OnboardFilter.all;
+  String? _operationSuccessBanner;
+
+  // Backups state
+  bool _isLoadingBackups = false;
+  List<FlstBackupEntry> _flstBackups = const [];
+  List<Zd2BackupEntry> _zd2Backups = const [];
 
   @override
   void initState() {
@@ -98,17 +182,32 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                 Platform.environment.containsKey('FLUTTER_TEST'))
             ? InMemoryImportFileSystem()
             : const LocalImportFileSystem());
-    widget.editorController.connectionController.addListener(_handleConnectionChanged);
-    EffectCatalogRegistry.catalogRevision.addListener(_handleCatalogRevisionChanged);
+
+    final isZoomConnected =
+        _connection.isConnected && _connection.activeFamily.isZoom6E;
+    if (widget.initialTabIndex != null &&
+        widget.initialTabIndex! >= 0 &&
+        widget.initialTabIndex! < _CustomEffectsTab.values.length) {
+      _activeTab = _CustomEffectsTab.values[widget.initialTabIndex!];
+    } else {
+      _activeTab = isZoomConnected
+          ? _CustomEffectsTab.pedalOnboard
+          : _CustomEffectsTab.localLibrary;
+    }
+
+    _connection.addListener(_handleConnectionChanged);
+    EffectCatalogRegistry.catalogRevision
+        .addListener(_handleCatalogRevisionChanged);
     _loadEntries();
+    _loadBackups();
   }
 
   @override
   void dispose() {
-    widget.editorController.connectionController
-        .removeListener(_handleConnectionChanged);
+    _connection.removeListener(_handleConnectionChanged);
     EffectCatalogRegistry.catalogRevision
         .removeListener(_handleCatalogRevisionChanged);
+    _onboardSearchController.dispose();
     super.dispose();
   }
 
@@ -122,16 +221,32 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     _syncEntriesFromRegistry();
   }
 
+  void _selectTab(_CustomEffectsTab tab) {
+    if (_activeTab == tab) return;
+    setState(() {
+      _activeTab = tab;
+      _showLocalFilePicker = false;
+      _showOnboardFilePicker = false;
+    });
+    if (tab == _CustomEffectsTab.backups) {
+      _loadBackups();
+    }
+  }
+
   Future<void> _rescanPedal() async {
-    final connection = widget.editorController.connectionController;
-    if (!connection.isConnected || !connection.activeFamily.isZoom6E) return;
+    if (!_connection.isConnected ||
+        !_connection.activeFamily.isZoom6E ||
+        _connection.isMidiTransferActive) {
+      return;
+    }
     setState(() {
       _isBusy = true;
       _importOutcomes = const [];
       _lastRemovedEntry = null;
+      _operationSuccessBanner = null;
     });
     try {
-      await connection.scanInstalledEffects();
+      await _connection.scanInstalledEffects();
       await _loadEntries();
     } finally {
       if (mounted) {
@@ -182,15 +297,82 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     setState(() {
       _entries = mapped;
     });
+    _refreshBinaryAvailability(mapped);
   }
 
-  Future<void> _toggleFilePicker() async {
-    if (_showFilePicker) {
-      setState(() => _showFilePicker = false);
+  Future<void> _refreshBinaryAvailability(
+    List<CustomEffectEntry> entries,
+  ) async {
+    final repo = _repository;
+    if (repo == null) {
+      if (!mounted) return;
+      setState(() {
+        _hasBinaryByStorageKey = const {};
+      });
+      return;
+    }
+    final availability = <String, bool>{};
+    for (final entry in entries) {
+      try {
+        availability[entry.storageKey] = await repo.hasBinary(
+          entry.effectId,
+          generationTag: entry.generationTag,
+        );
+      } catch (_) {
+        availability[entry.storageKey] = false;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _hasBinaryByStorageKey = availability;
+    });
+  }
+
+  Future<void> _loadBackups() async {
+    final repo = _backupRepository;
+    if (repo == null) {
+      if (!mounted) return;
+      setState(() {
+        _flstBackups = const [];
+        _zd2Backups = const [];
+        _isLoadingBackups = false;
+      });
+      return;
+    }
+    if (mounted) {
+      setState(() => _isLoadingBackups = true);
+    }
+    try {
+      final flst = await repo.listBackups();
+      final zd2 = await repo.listZd2Backups();
+      if (!mounted) return;
+      setState(() {
+        _flstBackups = flst;
+        _zd2Backups = zd2;
+        _isLoadingBackups = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isLoadingBackups = false);
+    }
+  }
+
+  Future<void> _toggleFilePicker({required bool forPedalInstall}) async {
+    final currentlyShown =
+        forPedalInstall ? _showOnboardFilePicker : _showLocalFilePicker;
+    if (currentlyShown) {
+      setState(() {
+        if (forPedalInstall) {
+          _showOnboardFilePicker = false;
+        } else {
+          _showLocalFilePicker = false;
+        }
+      });
       return;
     }
     setState(() {
-      _showFilePicker = true;
+      _showOnboardFilePicker = forPedalInstall;
+      _showLocalFilePicker = !forPedalInstall;
       _isBusy = true;
       _fsError = null;
     });
@@ -402,6 +584,907 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     _syncEntriesFromRegistry();
   }
 
+  Future<void> _promptInstallFromFilePath(String path) async {
+    final filename = ImportFileSystem.baseName(path);
+    try {
+      final bytes = await _fileSystem.readFileBytes(path);
+      if (!mounted) return;
+      await _promptInstallBytes(rawFilename: filename, zd2Bytes: bytes);
+    } catch (e) {
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'Cannot Read .ZD2 File',
+        message: 'Failed to read "$filename": $e',
+      );
+    }
+  }
+
+  Future<void> _promptInstallFromLocalEntry(CustomEffectEntry entry) async {
+    final repo = _repository;
+    if (repo == null) return;
+    final bytes = await repo.loadBinary(
+      entry.effectId,
+      generationTag: entry.generationTag,
+    );
+    if (!mounted) return;
+    if (bytes == null) {
+      await _showOperationErrorDialog(
+        title: 'Binary Not Cached',
+        message:
+            'Raw .ZD2 binary for "${entry.name}" (${entry.effectId}) is not cached locally. '
+            'Re-import the .ZD2 file to install it onto the pedal.',
+      );
+      return;
+    }
+    final filename = _resolveInstallFilenameForEntry(entry);
+    await _promptInstallBytes(rawFilename: filename, zd2Bytes: bytes);
+  }
+
+  Future<void> _promptReinstallFromBackup(Zd2BackupEntry backup) async {
+    final repo = _backupRepository;
+    if (repo == null) return;
+    final bytes = await repo.readZd2Backup(backup.filename);
+    if (!mounted) return;
+    if (bytes == null) {
+      await _showOperationErrorDialog(
+        title: 'Backup Unavailable',
+        message: 'Could not read backed-up .ZD2 file "${backup.filename}".',
+      );
+      return;
+    }
+    await _promptInstallBytes(
+      rawFilename: backup.originalFilename,
+      zd2Bytes: bytes,
+    );
+  }
+
+  String _resolveInstallFilenameForEntry(CustomEffectEntry entry) {
+    final src = entry.sourceFilename?.trim();
+    if (src != null && src.isNotEmpty) {
+      return ImportFileSystem.baseName(src).toUpperCase();
+    }
+    final cleaned = entry.name
+        .toUpperCase()
+        .replaceAll(RegExp(r'[^A-Z0-9_]'), '');
+    final stem = cleaned.isEmpty
+        ? 'FX_${entry.effectId.substring(math.max(0, entry.effectId.length - 5))}'
+        : cleaned.substring(0, math.min(8, cleaned.length));
+    return '$stem.ZD2';
+  }
+
+  Future<void> _promptInstallBytes({
+    required String rawFilename,
+    required Uint8List zd2Bytes,
+  }) async {
+    final normalizedFilename =
+        ImportFileSystem.baseName(rawFilename).trim().toUpperCase();
+
+    final ParsedZd2Effect parsed;
+    try {
+      parsed = Zd2Parser.parse(zd2Bytes, sourceFilename: normalizedFilename);
+    } on Zd2ParseException catch (e) {
+      await _showOperationErrorDialog(
+        title: 'Invalid .ZD2 File',
+        message: 'Failed to parse "$normalizedFilename": ${e.message}',
+      );
+      return;
+    }
+
+    final family = _connection.activeFamily;
+    final targetGen = family.generation;
+    final isFilenameValid = Zd2Parser.isValidPedalFilename(normalizedFilename);
+    final isProtected =
+        ZoomOnboardEffectManager.isProtectedFilename(normalizedFilename);
+    final isGenCompatible =
+        (targetGen == DeviceGeneration.zoomMsPlus ||
+            targetGen == DeviceGeneration.zoomFour) &&
+        parsed.generation == targetGen;
+
+    // Check against currently known installed entries for overwrite/collision
+    final targetId = parsed.intEffectId & 0xFFFFFFFF;
+    FlstEffectEntry? entryById;
+    FlstEffectEntry? entryByFilename;
+    for (final entry in _connection.installedFlstEntries) {
+      if ((entry.intEffectId & 0xFFFFFFFF) == targetId) {
+        entryById ??= entry;
+      }
+      if (entry.filename.trim().toUpperCase() == normalizedFilename) {
+        entryByFilename ??= entry;
+      }
+    }
+
+    bool isExactOverwrite = false;
+    String? collisionMessage;
+    if (entryById != null && entryByFilename != null) {
+      if (entryById.filename.trim().toUpperCase() == normalizedFilename &&
+          (entryByFilename.intEffectId & 0xFFFFFFFF) == targetId) {
+        isExactOverwrite = true;
+      } else {
+        collisionMessage =
+            'Collision: ID ${parsed.effectId} ("${entryById.filename}") and '
+            'filename "$normalizedFilename" (${entryByFilename.effectId}) belong to different effects.';
+      }
+    } else if (entryById != null) {
+      collisionMessage =
+          'Collision: effect ID ${parsed.effectId} is already installed as "${entryById.filename}".';
+    } else if (entryByFilename != null) {
+      collisionMessage =
+          'Collision: filename "$normalizedFilename" is already used by ${entryByFilename.effectId}.';
+    }
+
+    final flashInfo = _connection.flashStorageInfo;
+    final int? projectedFree =
+        flashInfo != null ? flashInfo.freeBytes - zd2Bytes.length : null;
+    final bool breachesFloor = projectedFree != null &&
+        !isExactOverwrite &&
+        projectedFree < ZoomFlashSafetyPolicy.minFreeSpaceBytes;
+
+    final bool hasBlockingIssue = !isFilenameValid ||
+        isProtected ||
+        !isGenCompatible ||
+        collisionMessage != null ||
+        breachesFloor;
+
+    bool overwriteConfirmed = !isExactOverwrite;
+
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final canConfirm = !hasBlockingIssue && overwriteConfirmed;
+            return AlertDialog(
+              key: const Key('install_confirm_dialog'),
+              backgroundColor: StudioTheme.surfaceElevated,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: const BorderSide(color: StudioTheme.surfaceBorder),
+              ),
+              title: Row(
+                children: [
+                  const Icon(
+                    Icons.system_update_alt,
+                    size: 20,
+                    color: StudioTheme.colorCustom,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Install Effect to Pedal',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: SizedBox(
+                width: 440,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _PreviewRow(label: 'Effect Name', value: parsed.name),
+                      _PreviewRow(
+                        label: 'Filename',
+                        value: normalizedFilename,
+                        monospace: true,
+                        valueColor: (!isFilenameValid || isProtected)
+                            ? StudioTheme.colorDisconnected
+                            : null,
+                      ),
+                      _PreviewRow(
+                        label: 'Effect ID',
+                        value: parsed.effectId,
+                        monospace: true,
+                      ),
+                      _PreviewRow(
+                        label: 'Version',
+                        value: parsed.version?.isNotEmpty == true
+                            ? 'v${parsed.version}'
+                            : '—',
+                      ),
+                      _PreviewRow(
+                        label: 'Generation',
+                        value:
+                            '${_generationBadgeLabel(parsed.generation)} '
+                            '(Pedal: ${_generationBadgeLabel(targetGen)})',
+                        valueColor: isGenCompatible
+                            ? StudioTheme.colorConnected
+                            : StudioTheme.colorDisconnected,
+                      ),
+                      _PreviewRow(
+                        label: 'File Size',
+                        value: ZoomFlashStorageInfo.formatByteCount(
+                          zd2Bytes.length,
+                        ),
+                      ),
+                      if (flashInfo != null) ...[
+                        _PreviewRow(
+                          label: 'Free Flash',
+                          value:
+                              '${ZoomFlashStorageInfo.formatByteCount(flashInfo.freeBytes)} '
+                              '→ ~${ZoomFlashStorageInfo.formatByteCount(math.max(0, projectedFree!))} projected',
+                          valueColor: breachesFloor
+                              ? StudioTheme.colorDisconnected
+                              : (projectedFree < _flashWarningThresholdBytes
+                                  ? StudioTheme.colorDirty
+                                  : StudioTheme.colorConnected),
+                        ),
+                      ] else
+                        const _PreviewRow(
+                          label: 'Free Flash',
+                          value: 'Will be verified before writing (100 KiB floor)',
+                          valueColor: Colors.white70,
+                        ),
+                      if (!isFilenameValid) ...[
+                        const SizedBox(height: 8),
+                        _buildDialogAlertBox(
+                          color: StudioTheme.colorDisconnected,
+                          icon: Icons.error_outline,
+                          text:
+                              'Invalid 8.3 uppercase ASCII filename "$normalizedFilename". '
+                              'Zoom pedals require ^[A-Z0-9_]{1,8}.ZD2.',
+                        ),
+                      ],
+                      if (isProtected) ...[
+                        const SizedBox(height: 8),
+                        _buildDialogAlertBox(
+                          color: StudioTheme.colorDisconnected,
+                          icon: Icons.lock_outline,
+                          text:
+                              '"$normalizedFilename" is a protected Zoom system file and cannot be overwritten.',
+                        ),
+                      ],
+                      if (!isGenCompatible) ...[
+                        const SizedBox(height: 8),
+                        _buildDialogAlertBox(
+                          color: StudioTheme.colorDisconnected,
+                          icon: Icons.warning_amber_rounded,
+                          text:
+                              'Hardware generation mismatch: this .ZD2 targets '
+                              '${_generationBadgeLabel(parsed.generation)}, which is incompatible '
+                              'with ${family.displayName}.',
+                        ),
+                      ],
+                      if (collisionMessage != null) ...[
+                        const SizedBox(height: 8),
+                        _buildDialogAlertBox(
+                          color: StudioTheme.colorDisconnected,
+                          icon: Icons.error_outline,
+                          text: collisionMessage,
+                        ),
+                      ],
+                      if (breachesFloor) ...[
+                        const SizedBox(height: 8),
+                        _buildDialogAlertBox(
+                          color: StudioTheme.colorDisconnected,
+                          icon: Icons.storage,
+                          text:
+                              'Insufficient flash headroom: installing this file would breach '
+                              'the mandatory 100 KiB free-space safety floor.',
+                        ),
+                      ],
+                      if (isExactOverwrite && !hasBlockingIssue) ...[
+                        const SizedBox(height: 8),
+                        _buildDialogAlertBox(
+                          color: StudioTheme.colorDirty,
+                          icon: Icons.warning_amber_rounded,
+                          text:
+                              '"$normalizedFilename" (${parsed.effectId}) is already installed '
+                              'on this pedal. Confirm below to overwrite it.',
+                        ),
+                        CheckboxListTile(
+                          key: const Key('install_confirm_overwrite_checkbox'),
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          activeColor: StudioTheme.colorDirty,
+                          value: overwriteConfirmed,
+                          onChanged: (v) => setDialogState(
+                            () => overwriteConfirmed = v ?? false,
+                          ),
+                          title: const Text(
+                            'Overwrite existing effect on pedal',
+                            style: TextStyle(fontSize: 12, color: Colors.white),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      _buildDialogAlertBox(
+                        color: StudioTheme.colorCustom,
+                        icon: Icons.shield_outlined,
+                        text:
+                            'Safety: FLST_SEQ.ZT2 (and any overwritten .ZD2) will be '
+                            'backed up locally before writing, with read-back verification '
+                            'and automatic rollback on write failure.',
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  key: const Key('cancel_install_to_pedal_button'),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton.icon(
+                  key: const Key('confirm_install_to_pedal_button'),
+                  icon: const Icon(Icons.upload, size: 15),
+                  label: Text(isExactOverwrite ? 'Overwrite on Pedal' : 'Install to Pedal'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isExactOverwrite
+                        ? StudioTheme.colorDirty
+                        : StudioTheme.colorCustom,
+                    foregroundColor: Colors.black,
+                    textStyle: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: canConfirm
+                      ? () => Navigator.of(dialogContext).pop(true)
+                      : null,
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isBusy = true;
+      _operationSuccessBanner = null;
+      _showOnboardFilePicker = false;
+    });
+    try {
+      final result = await _connection.installEffectOnPedal(
+        filename: normalizedFilename,
+        zd2Bytes: zd2Bytes,
+        allowOverwrite: isExactOverwrite,
+      );
+      await _loadEntries();
+      await _loadBackups();
+      if (!mounted) return;
+      setState(() {
+        _operationSuccessBanner =
+            '${result.wasOverwrite ? 'Overwrote' : 'Installed'} '
+            '"${result.parsedEffect.name}" (${result.filename}) on pedal. '
+            'FLST_SEQ.ZT2 backed up locally.';
+      });
+    } on ZoomEffectSafetyException catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'Install Failed',
+        message: e.message,
+        safetyException: e,
+      );
+    } on ZoomFileTransferException catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'MIDI Transfer Failed',
+        message: e.message,
+      );
+    } catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'Install Failed',
+        message: '$e',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isBusy = false);
+      }
+    }
+  }
+
+  Future<void> _promptRemoveOnboardEffect(_OnboardEffectRowData row) async {
+    if (row.isProtected) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          key: const Key('remove_confirm_dialog'),
+          backgroundColor: StudioTheme.surfaceElevated,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: StudioTheme.surfaceBorder),
+          ),
+          title: const Row(
+            children: [
+              Icon(
+                Icons.delete_forever_outlined,
+                size: 20,
+                color: StudioTheme.colorDisconnected,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Remove Effect from Pedal',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _PreviewRow(label: 'Effect Name', value: row.displayName),
+                  _PreviewRow(
+                    label: 'Filename',
+                    value: row.entry.filename,
+                    monospace: true,
+                  ),
+                  _PreviewRow(
+                    label: 'Effect ID',
+                    value: row.normalizedId,
+                    monospace: true,
+                  ),
+                  _PreviewRow(
+                    label: 'Tier',
+                    value: row.tier.label,
+                    valueColor: _tierColor(row.tier),
+                  ),
+                  if (row.tier == _OnboardTier.stock) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      key: const Key('remove_stock_warning'),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: StudioTheme.colorDisconnected
+                            .withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: StudioTheme.colorDisconnected
+                              .withValues(alpha: 0.8),
+                        ),
+                      ),
+                      child: const Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 18,
+                            color: StudioTheme.colorDisconnected,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Warning: Factory resets on Zoom MS+ pedals do NOT '
+                              'restore deleted stock .ZD2 files! Keep the local '
+                              'backup if you ever want to re-install this effect.',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  _buildDialogAlertBox(
+                    color: StudioTheme.colorCustom,
+                    icon: Icons.shield_outlined,
+                    text:
+                        'Both FLST_SEQ.ZT2 and ${row.entry.filename} will be '
+                        'backed up locally in Backups before deletion.',
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const Key('cancel_remove_from_pedal_button'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton.icon(
+              key: const Key('confirm_remove_from_pedal_button'),
+              icon: const Icon(Icons.delete_outline, size: 15),
+              label: const Text('Remove from Pedal'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: StudioTheme.colorDisconnected,
+                foregroundColor: Colors.white,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isBusy = true;
+      _operationSuccessBanner = null;
+    });
+    try {
+      final result = await _connection.removeEffectFromPedal(
+        intEffectId: row.entry.intEffectId,
+      );
+      await _loadBackups();
+      if (!mounted) return;
+      setState(() {
+        _operationSuccessBanner =
+            'Removed "${row.displayName}" (${result.removedEntry.filename}) '
+            'from pedal. Local FLST_SEQ.ZT2 and .ZD2 backups saved.';
+      });
+    } on ZoomEffectSafetyException catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'Remove Failed',
+        message: e.message,
+        safetyException: e,
+      );
+    } on ZoomFileTransferException catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'MIDI Transfer Failed',
+        message: e.message,
+      );
+    } catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'Remove Failed',
+        message: '$e',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isBusy = false);
+      }
+    }
+  }
+
+  Future<void> _promptRestoreFlstBackup(FlstBackupEntry backup) async {
+    final repo = _backupRepository;
+    if (repo == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          key: const Key('restore_flst_confirm_dialog'),
+          backgroundColor: StudioTheme.surfaceElevated,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: StudioTheme.surfaceBorder),
+          ),
+          title: const Row(
+            children: [
+              Icon(
+                Icons.settings_backup_restore,
+                size: 20,
+                color: StudioTheme.colorModulation,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Restore FLST_SEQ.ZT2 Backup',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _PreviewRow(
+                  label: 'Snapshot',
+                  value: backup.filename,
+                  monospace: true,
+                ),
+                _PreviewRow(label: 'Model', value: backup.sanitizedModel),
+                _PreviewRow(
+                  label: 'Captured',
+                  value: _formatTimestamp(backup.createdAt),
+                ),
+                _PreviewRow(
+                  label: 'Size',
+                  value: ZoomFlashStorageInfo.formatByteCount(
+                    backup.byteLength,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                _buildDialogAlertBox(
+                  color: StudioTheme.colorCustom,
+                  icon: Icons.shield_outlined,
+                  text:
+                      'A pre-restore backup of the pedal\'s current FLST_SEQ.ZT2 '
+                      'will be saved locally before writing this snapshot.',
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const Key('cancel_restore_flst_button'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton.icon(
+              key: const Key('confirm_restore_flst_button'),
+              icon: const Icon(Icons.restore, size: 15),
+              label: const Text('Restore to Pedal'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: StudioTheme.colorModulation,
+                foregroundColor: Colors.black,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isBusy = true;
+      _operationSuccessBanner = null;
+    });
+    try {
+      final bytes = await repo.readBackup(backup.filename);
+      if (bytes == null) {
+        throw const ZoomEffectSafetyException(
+          code: ZoomEffectSafetyErrorCode.invalidBackup,
+          message: 'Selected FLST_SEQ.ZT2 backup could not be read from disk.',
+        );
+      }
+      await _connection.restoreFlstBackup(backupFlstBytes: bytes);
+      await _loadBackups();
+      if (!mounted) return;
+      setState(() {
+        _operationSuccessBanner =
+            'Restored FLST_SEQ.ZT2 snapshot (${backup.sanitizedModel}, '
+            '${_formatTimestamp(backup.createdAt)}). Pre-restore backup saved.';
+      });
+    } on ZoomEffectSafetyException catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'Restore Failed',
+        message: e.message,
+        safetyException: e,
+      );
+    } on ZoomFileTransferException catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'MIDI Transfer Failed',
+        message: e.message,
+      );
+    } catch (e) {
+      await _loadBackups();
+      if (!mounted) return;
+      await _showOperationErrorDialog(
+        title: 'Restore Failed',
+        message: '$e',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isBusy = false);
+      }
+    }
+  }
+
+  Future<void> _showOperationErrorDialog({
+    required String title,
+    required String message,
+    ZoomEffectSafetyException? safetyException,
+  }) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          key: const Key('onboard_operation_error_dialog'),
+          backgroundColor: StudioTheme.surfaceElevated,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: StudioTheme.colorDisconnected),
+          ),
+          title: Row(
+            children: [
+              const Icon(
+                Icons.error_outline,
+                size: 20,
+                color: StudioTheme.colorDisconnected,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  message,
+                  style: const TextStyle(fontSize: 12.5, color: Colors.white),
+                ),
+                if (safetyException != null) ...[
+                  const SizedBox(height: 10),
+                  _buildDialogAlertBox(
+                    color: safetyException.rolledBack
+                        ? StudioTheme.colorConnected
+                        : StudioTheme.colorDirty,
+                    icon: safetyException.rolledBack
+                        ? Icons.check_circle_outline
+                        : Icons.warning_amber_rounded,
+                    text: safetyException.rolledBack
+                        ? 'Automatic FLST_SEQ.ZT2 rollback succeeded. The pedal index was restored to its prior state.'
+                        : 'Automatic FLST_SEQ.ZT2 rollback was not performed (either rejected before writing, or rollback failed).',
+                  ),
+                ],
+                const SizedBox(height: 10),
+                const Text(
+                  'Check the Backups tab to restore a saved FLST_SEQ.ZT2 snapshot, '
+                  'or open About & Diagnostics for full MIDI transfer logs.',
+                  style: TextStyle(fontSize: 11.5, color: Colors.white70),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (_activeTab != _CustomEffectsTab.backups)
+              TextButton(
+                key: const Key('error_dialog_open_backups_button'),
+                onPressed: () {
+                  Navigator.of(dialogContext).pop();
+                  _selectTab(_CustomEffectsTab.backups);
+                },
+                child: const Text('Open Backups'),
+              ),
+            ElevatedButton(
+              key: const Key('error_dialog_dismiss_button'),
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDialogAlertBox({
+    required Color color,
+    required IconData icon,
+    required String text,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.65)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: const TextStyle(fontSize: 11.5, color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<_OnboardEffectRowData> _buildOnboardRows() {
+    final family = _connection.activeFamily;
+    final stockIds = _connection.discoveredStockIds;
+    final crossIds = _connection.discoveredCrossModelIds;
+    final rows = <_OnboardEffectRowData>[];
+
+    for (final entry in _connection.installedFlstEntries) {
+      final normId = CustomEffectEntry.normalizeEffectId(entry.effectId);
+      final _OnboardTier tier;
+      if (stockIds.contains(normId) ||
+          EffectCatalogRegistry.isStockEffect(family, normId)) {
+        tier = _OnboardTier.stock;
+      } else if (crossIds.contains(normId) ||
+          EffectCatalogRegistry.lookupCrossModelSibling(family, normId) !=
+              null) {
+        tier = _OnboardTier.crossModel;
+      } else {
+        tier = _OnboardTier.custom;
+      }
+
+      final def = EffectCatalogRegistry.getDefinition(family, normId);
+      final displayName =
+          def.origin != EffectOrigin.unknown ? def.name : entry.filename;
+
+      rows.add(_OnboardEffectRowData(
+        entry: entry,
+        normalizedId: normId,
+        displayName: displayName,
+        tier: tier,
+        isProtected:
+            ZoomOnboardEffectManager.isProtectedFilename(entry.filename),
+      ));
+    }
+
+    final query = _onboardSearchQuery.trim().toLowerCase();
+    return rows.where((row) {
+      switch (_onboardFilter) {
+        case _OnboardFilter.all:
+          break;
+        case _OnboardFilter.stock:
+          if (row.tier != _OnboardTier.stock) return false;
+          break;
+        case _OnboardFilter.crossModel:
+          if (row.tier != _OnboardTier.crossModel) return false;
+          break;
+        case _OnboardFilter.custom:
+          if (row.tier != _OnboardTier.custom) return false;
+          break;
+      }
+      if (query.isEmpty) return true;
+      return row.displayName.toLowerCase().contains(query) ||
+          row.entry.filename.toLowerCase().contains(query) ||
+          row.normalizedId.toLowerCase().contains(query);
+    }).toList();
+  }
+
+  bool _isEntryGenerationCompatible(
+    CustomEffectEntry entry,
+    DeviceFamily family,
+  ) {
+    final targetGen = family.generation;
+    if (targetGen != DeviceGeneration.zoomMsPlus &&
+        targetGen != DeviceGeneration.zoomFour) {
+      return false;
+    }
+    return entry.generation == targetGen;
+  }
+
   String _generationBadgeLabel(DeviceGeneration? gen) {
     switch (gen) {
       case DeviceGeneration.zoomMsPlus:
@@ -416,27 +1499,50 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     }
   }
 
+  Color _tierColor(_OnboardTier tier) {
+    switch (tier) {
+      case _OnboardTier.stock:
+        return StudioTheme.colorConnected;
+      case _OnboardTier.crossModel:
+        return StudioTheme.colorModulation;
+      case _OnboardTier.custom:
+        return StudioTheme.colorCustom;
+    }
+  }
+
+  static String _formatTimestamp(DateTime dt) {
+    final utc = dt.toUtc();
+    String p2(int n) => n.toString().padLeft(2, '0');
+    return '${utc.year}-${p2(utc.month)}-${p2(utc.day)} '
+        '${p2(utc.hour)}:${p2(utc.minute)}:${p2(utc.second)} UTC';
+  }
+
   @override
   Widget build(BuildContext context) {
     final mediaSize = MediaQuery.sizeOf(context);
     final isCompact = mediaSize.width < 600;
     final isShort = mediaSize.height < 520;
-    final dialogWidth = math.min(600.0, math.max(260.0, mediaSize.width - 32));
-    final connection = widget.editorController.connectionController;
+    final dialogWidth = math.min(680.0, math.max(260.0, mediaSize.width - 28));
     final isZoomConnected =
-        connection.isConnected && connection.activeFamily.isZoom6E;
-    final isScanningPedal = connection.isScanningEffects;
+        _connection.isConnected && _connection.activeFamily.isZoom6E;
+    final isTransferActive =
+        _connection.isMidiTransferActive ||
+        _connection.isManagingOnboardEffects ||
+        _connection.isScanningEffects;
+    final isMutatingDisabled = _isBusy || isTransferActive;
 
     return AlertDialog(
       backgroundColor: StudioTheme.surfaceElevated,
       insetPadding: EdgeInsets.symmetric(
-        horizontal: isCompact ? 12 : 36,
+        horizontal: isCompact ? 10 : 32,
         vertical: isShort ? 10 : 24,
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: const BorderSide(color: StudioTheme.surfaceBorder),
       ),
+      titlePadding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+      contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       title: Row(
         children: [
           const Icon(
@@ -447,7 +1553,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           const SizedBox(width: 8),
           const Expanded(
             child: Text(
-              'Custom Effects (.ZD2)',
+              'Custom & Onboard Effects (.ZD2)',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -480,189 +1586,79 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Action Row
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      ElevatedButton.icon(
-                        key: const Key('custom_effects_import_button'),
-                        icon: Icon(
-                          _showFilePicker
-                              ? Icons.folder_off_outlined
-                              : Icons.file_upload_outlined,
-                          size: 16,
-                        ),
-                        label: Text(
-                          _showFilePicker
-                              ? 'Hide File Browser'
-                              : 'Import .ZD2 File(s)...',
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: StudioTheme.colorCustom,
-                          foregroundColor: Colors.black,
-                          textStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        onPressed:
-                            (_isBusy || isScanningPedal) ? null : _toggleFilePicker,
-                      ),
-                      if (isZoomConnected)
-                        OutlinedButton.icon(
-                          key: const Key('custom_effects_rescan_pedal_button'),
-                          icon: isScanningPedal
-                              ? const SizedBox(
-                                  width: 13,
-                                  height: 13,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.8,
-                                    color: StudioTheme.colorModulation,
-                                  ),
-                                )
-                              : const Icon(Icons.sync, size: 15),
-                          label: Text(
-                            isScanningPedal ? 'Scanning...' : 'Rescan Pedal',
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: StudioTheme.colorModulation,
-                            side: const BorderSide(
-                              color: StudioTheme.colorModulation,
-                            ),
-                            textStyle: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          onPressed:
-                              (_isBusy || isScanningPedal) ? null : _rescanPedal,
-                        ),
-                    ],
-                  ),
-                  const Text(
-                    'Zoom ZDLF (.ZD2) format',
-                    style: TextStyle(fontSize: 11, color: Colors.grey),
-                  ),
-                ],
-              ),
-
-              if (isZoomConnected &&
-                  (isScanningPedal ||
-                      connection.installedEffectIds != null ||
-                      connection.effectScanError != null)) ...[
+              // Pedal Status Header (shown whenever connected to Zoom 0x6E)
+              if (isZoomConnected) ...[
+                _buildPedalStatusHeader(
+                  isMutatingDisabled: isMutatingDisabled,
+                ),
                 const SizedBox(height: 10),
-                _buildPedalInventorySummary(connection),
               ],
 
-              if (_showFilePicker) ...[
-                const SizedBox(height: 10),
-                _buildFileBrowserPane(isShort: isShort),
-              ],
+              // Segmented View Switcher
+              _buildTabStrip(isCompact: isCompact),
+              const SizedBox(height: 10),
 
-              if (_importOutcomes.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                _buildImportOutcomesBanner(),
-              ],
-
-              if (_lastRemovedEntry != null) ...[
-                const SizedBox(height: 10),
+              if (_operationSuccessBanner != null) ...[
                 Container(
-                  key: const Key('custom_effects_undo_banner'),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  key: const Key('onboard_operation_success_banner'),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   decoration: BoxDecoration(
-                    color: StudioTheme.colorPreamp.withValues(alpha: 0.14),
+                    color: StudioTheme.colorConnected.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: StudioTheme.colorPreamp.withValues(alpha: 0.65),
+                      color: StudioTheme.colorConnected.withValues(alpha: 0.7),
                     ),
                   ),
                   child: Row(
                     children: [
                       const Icon(
-                        Icons.delete_outline,
-                        size: 16,
-                        color: StudioTheme.colorPreamp,
+                        Icons.check_circle_outline,
+                        size: 15,
+                        color: StudioTheme.colorConnected,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Removed "${_lastRemovedEntry!.name}" (${_lastRemovedEntry!.effectId})',
+                          _operationSuccessBanner!,
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             color: Colors.white,
                           ),
                         ),
                       ),
-                      TextButton(
-                        key: const Key('undo_delete_custom_effect_button'),
-                        onPressed: _undoLastDelete,
-                        child: const Text(
-                          'UNDO',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: StudioTheme.colorPreamp,
-                          ),
-                        ),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 14),
+                        padding: EdgeInsets.zero,
+                        constraints:
+                            const BoxConstraints(minWidth: 24, minHeight: 24),
+                        onPressed: () =>
+                            setState(() => _operationSuccessBanner = null),
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(height: 10),
               ],
 
-              const SizedBox(height: 12),
-              const Divider(color: StudioTheme.surfaceBorder, height: 1),
-              const SizedBox(height: 10),
-
-              if (_entries.isEmpty)
-                Container(
-                  key: const Key('custom_effects_empty_state'),
-                  padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: StudioTheme.surface,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: StudioTheme.surfaceBorder),
+              // Active Tab Content
+              switch (_activeTab) {
+                _CustomEffectsTab.pedalOnboard => _buildPedalOnboardView(
+                    isZoomConnected: isZoomConnected,
+                    isMutatingDisabled: isMutatingDisabled,
+                    isShort: isShort,
                   ),
-                  child: const Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.extension_off, size: 32, color: Colors.grey),
-                      SizedBox(height: 8),
-                      Text(
-                        'No Custom Effects Imported',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white70,
-                        ),
-                      ),
-                      SizedBox(height: 4),
-                      Text(
-                        'Import Zoom .ZD2 files to resolve third-party or custom DSP effects with full parameter labels.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 11.5, color: Colors.grey),
-                      ),
-                    ],
+                _CustomEffectsTab.localLibrary => _buildLocalLibraryView(
+                    isZoomConnected: isZoomConnected,
+                    isMutatingDisabled: isMutatingDisabled,
+                    isShort: isShort,
                   ),
-                )
-              else
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: isShort ? 180 : 280),
-                  child: ListView.separated(
-                    key: const Key('custom_effects_list'),
-                    shrinkWrap: true,
-                    itemCount: _entries.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 6),
-                    itemBuilder: (context, index) => _buildEntryCard(_entries[index]),
+                _CustomEffectsTab.backups => _buildBackupsView(
+                    isZoomConnected: isZoomConnected,
+                    isMutatingDisabled: isMutatingDisabled,
+                    isShort: isShort,
                   ),
-                ),
+              },
             ],
           ),
         ),
@@ -677,20 +1673,130 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     );
   }
 
-  Widget _buildPedalInventorySummary(dynamic connection) {
-    final bool scanning = connection.isScanningEffects as bool;
-    final Set<String>? installedIds = connection.installedEffectIds as Set<String>?;
-    final String? scanStatus = connection.effectScanStatusMessage as String?;
-    final String? scanError = connection.effectScanError as String?;
-    final int stockCount = (connection.discoveredStockIds as Set<String>).length;
-    final int crossCount =
-        (connection.discoveredCrossModelIds as Set<String>).length;
-    final int customCount =
-        (connection.discoveredCustomIds as Set<String>).length;
+  Widget _buildTabStrip({required bool isCompact}) {
+    final onboardCount = _connection.installedFlstEntries.length;
+    final backupCount = _flstBackups.length + _zd2Backups.length;
+
+    Widget buildTabButton({
+      required Key key,
+      required _CustomEffectsTab tab,
+      required IconData icon,
+      required int? badge,
+    }) {
+      final selected = _activeTab == tab;
+      return Expanded(
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(7),
+          onTap: () => _selectTab(tab),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: isCompact ? 6 : 10,
+              vertical: 7,
+            ),
+            decoration: BoxDecoration(
+              color: selected
+                  ? StudioTheme.colorCustom.withValues(alpha: 0.2)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: selected ? StudioTheme.colorCustom : Colors.transparent,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 14,
+                  color: selected ? StudioTheme.colorCustom : Colors.grey,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    tab.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: isCompact ? 11 : 12,
+                      fontWeight:
+                          selected ? FontWeight.bold : FontWeight.w500,
+                      color: selected ? Colors.white : Colors.white70,
+                    ),
+                  ),
+                ),
+                if (badge != null && badge > 0 && !isCompact) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: StudioTheme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '$badge',
+                      style: const TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: StudioTheme.surface,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: StudioTheme.surfaceBorder),
+      ),
+      child: Row(
+        children: [
+          buildTabButton(
+            key: const Key('custom_effects_tab_pedal'),
+            tab: _CustomEffectsTab.pedalOnboard,
+            icon: Icons.usb,
+            badge: onboardCount,
+          ),
+          buildTabButton(
+            key: const Key('custom_effects_tab_local'),
+            tab: _CustomEffectsTab.localLibrary,
+            icon: Icons.folder_outlined,
+            badge: _entries.length,
+          ),
+          buildTabButton(
+            key: const Key('custom_effects_tab_backups'),
+            tab: _CustomEffectsTab.backups,
+            icon: Icons.history,
+            badge: backupCount,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPedalStatusHeader({required bool isMutatingDisabled}) {
+    final bool scanning = _connection.isScanningEffects;
+    final bool managing = _connection.isManagingOnboardEffects;
+    final Set<String>? installedIds = _connection.installedEffectIds;
+    final String? scanStatus = _connection.effectScanStatusMessage;
+    final String? scanError = _connection.effectScanError;
+    final int stockCount = _connection.discoveredStockIds.length;
+    final int crossCount = _connection.discoveredCrossModelIds.length;
+    final int customCount = _connection.discoveredCustomIds.length;
     final DeviceEffectDiscoveryResult? discoveryResult =
-        connection.lastEffectDiscoveryResult as DeviceEffectDiscoveryResult?;
+        _connection.lastEffectDiscoveryResult;
     final List<FailedCustomEffectDiscovery> failedEffects =
         discoveryResult?.failedCustomEffects ?? const [];
+    final ZoomFlashStorageInfo? flashInfo = _connection.flashStorageInfo;
 
     return Container(
       key: const Key('custom_effects_pedal_summary'),
@@ -705,57 +1811,124 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         ),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (scanning)
-            Row(
-              children: [
-                const SizedBox(
-                  width: 13,
-                  height: 13,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: StudioTheme.colorCustom,
+          // Top summary + Rescan Pedal action
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.usb,
+                    size: 14,
+                    color: StudioTheme.colorConnected,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      installedIds != null
+                          ? 'Onboard Pedal Effects: $stockCount stock • $crossCount cross-model • $customCount custom'
+                          : 'Connected: ${_connection.activeFamily.displayName}',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              OutlinedButton.icon(
+                key: const Key('custom_effects_rescan_pedal_button'),
+                icon: scanning
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: StudioTheme.colorModulation,
+                        ),
+                      )
+                    : const Icon(Icons.sync, size: 14),
+                label: Text(scanning ? 'Scanning...' : 'Rescan Pedal'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: StudioTheme.colorModulation,
+                  side: const BorderSide(color: StudioTheme.colorModulation),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    scanStatus ?? 'Scanning onboard effects...',
+                onPressed: isMutatingDisabled ? null : _rescanPedal,
+              ),
+            ],
+          ),
+
+          // Flash Storage Bar
+          const SizedBox(height: 8),
+          _buildFlashStorageBar(flashInfo),
+
+          // Live Transfer Banner
+          if (managing || scanning) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const Key('custom_effects_transfer_banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: StudioTheme.colorCustom.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: StudioTheme.colorCustom.withValues(alpha: 0.55),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    (managing
+                            ? _connection.onboardEffectOperationStatus
+                            : scanStatus) ??
+                        'Transferring over MIDI...',
                     style: const TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
                       color: StudioTheme.colorCustom,
-                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-              ],
-            )
-          else if (installedIds != null)
-            Row(
-              children: [
-                const Icon(
-                  Icons.usb,
-                  size: 14,
-                  color: StudioTheme.colorConnected,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Onboard Pedal Effects: $stockCount stock • $crossCount cross-model • $customCount custom',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: Colors.white70,
-                      fontWeight: FontWeight.w600,
+                  const SizedBox(height: 5),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      key: const Key('custom_effects_transfer_progress'),
+                      value: managing
+                          ? _connection.onboardEffectOperationProgress
+                          : null,
+                      minHeight: 5,
+                      backgroundColor: StudioTheme.surfaceElevated,
+                      color: StudioTheme.colorCustom,
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
+          ],
+
+          // Scan Warnings
           if (!scanning &&
               (failedEffects.isNotEmpty ||
                   (scanError != null && scanError.isNotEmpty))) ...[
-            if (installedIds != null) const SizedBox(height: 6),
+            const SizedBox(height: 6),
             Row(
               key: const Key('custom_effects_scan_warning'),
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -812,7 +1985,882 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     );
   }
 
-  Widget _buildFileBrowserPane({required bool isShort}) {
+  Widget _buildFlashStorageBar(ZoomFlashStorageInfo? info) {
+    if (info == null) {
+      return const Row(
+        key: Key('custom_effects_flash_storage_bar'),
+        children: [
+          Icon(Icons.storage_outlined, size: 13, color: Colors.grey),
+          SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              'Flash Storage: Not queried',
+              style: TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final bool isError = info.freeBytes < _flashErrorThresholdBytes;
+    final bool isWarning =
+        !isError && info.freeBytes < _flashWarningThresholdBytes;
+    final Color barColor = isError
+        ? StudioTheme.colorDisconnected
+        : (isWarning ? StudioTheme.colorDirty : StudioTheme.colorConnected);
+
+    return Column(
+      key: const Key('custom_effects_flash_storage_bar'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              isError
+                  ? Icons.error_outline
+                  : (isWarning ? Icons.warning_amber_rounded : Icons.storage),
+              size: 13,
+              color: barColor,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'Flash Storage: ${info.formatSummary()}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight:
+                      (isError || isWarning) ? FontWeight.bold : FontWeight.w500,
+                  color: (isError || isWarning) ? barColor : Colors.white70,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: LinearProgressIndicator(
+            key: const Key('custom_effects_flash_progress'),
+            value: info.usedFraction,
+            minHeight: 6,
+            backgroundColor: StudioTheme.surfaceElevated,
+            color: barColor,
+          ),
+        ),
+        if (isError)
+          const Padding(
+            padding: EdgeInsets.only(top: 3),
+            child: Text(
+              'Critical: Free flash is below the 100 KiB safety floor.',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: StudioTheme.colorDisconnected,
+              ),
+            ),
+          )
+        else if (isWarning)
+          const Padding(
+            padding: EdgeInsets.only(top: 3),
+            child: Text(
+              'Low flash headroom (< 256 KiB free).',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: StudioTheme.colorDirty,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildPedalOnboardView({
+    required bool isZoomConnected,
+    required bool isMutatingDisabled,
+    required bool isShort,
+  }) {
+    if (!isZoomConnected) {
+      return Container(
+        key: const Key('onboard_disconnected_state'),
+        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 14),
+        decoration: BoxDecoration(
+          color: StudioTheme.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: StudioTheme.surfaceBorder),
+        ),
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.usb_off, size: 32, color: Colors.grey),
+            SizedBox(height: 8),
+            Text(
+              'No Zoom Pedal Connected',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: Colors.white70,
+              ),
+            ),
+            SizedBox(height: 4),
+            Text(
+              'Connect a Zoom MS+ or Zoom Four pedal over USB-MIDI to inspect, install, or remove onboard .ZD2 effects.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11.5, color: Colors.grey),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final rows = _buildOnboardRows();
+    final hasScanned = _connection.installedEffectIds != null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Top actions
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            ElevatedButton.icon(
+              key: const Key('onboard_install_file_button'),
+              icon: Icon(
+                _showOnboardFilePicker
+                    ? Icons.folder_off_outlined
+                    : Icons.system_update_alt,
+                size: 16,
+              ),
+              label: Text(
+                _showOnboardFilePicker
+                    ? 'Hide File Browser'
+                    : 'Install .ZD2 File...',
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: StudioTheme.colorCustom,
+                foregroundColor: Colors.black,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              onPressed: isMutatingDisabled
+                  ? null
+                  : () => _toggleFilePicker(forPedalInstall: true),
+            ),
+            Text(
+              '${rows.length} shown',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+          ],
+        ),
+
+        if (_showOnboardFilePicker) ...[
+          const SizedBox(height: 10),
+          _buildFileBrowserPane(
+            isShort: isShort,
+            installToPedalMode: true,
+            isMutatingDisabled: isMutatingDisabled,
+          ),
+        ],
+
+        const SizedBox(height: 10),
+
+        // Search & Tier Filter Chips
+        TextField(
+          key: const Key('onboard_search_field'),
+          controller: _onboardSearchController,
+          style: const TextStyle(fontSize: 12, color: Colors.white),
+          decoration: InputDecoration(
+            hintText: 'Filter by effect name, filename, or ID...',
+            hintStyle: const TextStyle(fontSize: 12, color: Colors.grey),
+            prefixIcon: const Icon(Icons.search, size: 16, color: Colors.grey),
+            suffixIcon: _onboardSearchQuery.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(Icons.clear, size: 15),
+                    onPressed: () {
+                      _onboardSearchController.clear();
+                      setState(() => _onboardSearchQuery = '');
+                    },
+                  )
+                : null,
+            isDense: true,
+            filled: true,
+            fillColor: StudioTheme.surface,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: StudioTheme.surfaceBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: StudioTheme.surfaceBorder),
+            ),
+          ),
+          onChanged: (val) => setState(() => _onboardSearchQuery = val),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final filter in _OnboardFilter.values)
+              ChoiceChip(
+                key: Key('onboard_filter_${filter.name}'),
+                label: Text(
+                  filter.label,
+                  style: const TextStyle(fontSize: 11),
+                ),
+                selected: _onboardFilter == filter,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => setState(() => _onboardFilter = filter),
+              ),
+          ],
+        ),
+
+        const SizedBox(height: 10),
+        const Divider(color: StudioTheme.surfaceBorder, height: 1),
+        const SizedBox(height: 10),
+
+        if (!hasScanned)
+          Container(
+            key: const Key('onboard_not_scanned_state'),
+            padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 12),
+            decoration: BoxDecoration(
+              color: StudioTheme.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: StudioTheme.surfaceBorder),
+            ),
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.sync, size: 28, color: Colors.grey),
+                SizedBox(height: 6),
+                Text(
+                  'Pedal Inventory Not Scanned Yet',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white70,
+                  ),
+                ),
+                SizedBox(height: 4),
+                Text(
+                  'Tap "Rescan Pedal" above to read FLST_SEQ.ZT2 and flash storage.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                ),
+              ],
+            ),
+          )
+        else if (rows.isEmpty)
+          Container(
+            key: const Key('onboard_empty_filter_state'),
+            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
+            decoration: BoxDecoration(
+              color: StudioTheme.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: StudioTheme.surfaceBorder),
+            ),
+            child: const Text(
+              'No onboard effects match the current filter.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          )
+        else
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: isShort ? 180 : 280),
+            child: ListView.separated(
+              key: const Key('onboard_effects_list'),
+              shrinkWrap: true,
+              itemCount: rows.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 6),
+              itemBuilder: (context, index) => _buildOnboardEffectCard(
+                rows[index],
+                isMutatingDisabled: isMutatingDisabled,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildOnboardEffectCard(
+    _OnboardEffectRowData row, {
+    required bool isMutatingDisabled,
+  }) {
+    final tierColor = _tierColor(row.tier);
+    final metaParts = <String>[
+      row.entry.filename,
+      row.normalizedId,
+      if (row.entry.version.isNotEmpty) 'v${row.entry.version}',
+    ];
+
+    return Container(
+      key: Key('onboard_effect_item_${row.entry.filename}'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: StudioTheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: StudioTheme.surfaceBorder),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 4,
+            height: 36,
+            decoration: BoxDecoration(
+              color: tierColor,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      row.displayName,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tierColor.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: tierColor.withValues(alpha: 0.7),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Text(
+                        row.tier.badgeLabel,
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w800,
+                          color: tierColor,
+                        ),
+                      ),
+                    ),
+                    if (row.isProtected)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: StudioTheme.surfaceElevated,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: StudioTheme.surfaceBorder),
+                        ),
+                        child: const Text(
+                          'PROTECTED',
+                          style: TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  metaParts.join(' • '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 10.5,
+                    color: Colors.grey.shade400,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: Key('remove_onboard_effect_${row.entry.filename}'),
+            icon: Icon(
+              row.isProtected ? Icons.lock_outline : Icons.delete_outline,
+              size: 18,
+              color: row.isProtected || isMutatingDisabled
+                  ? Colors.grey
+                  : StudioTheme.colorDisconnected,
+            ),
+            tooltip: row.isProtected
+                ? 'Protected system file — cannot be removed'
+                : 'Remove from pedal',
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            padding: EdgeInsets.zero,
+            onPressed: (row.isProtected || isMutatingDisabled)
+                ? null
+                : () => _promptRemoveOnboardEffect(row),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocalLibraryView({
+    required bool isZoomConnected,
+    required bool isMutatingDisabled,
+    required bool isShort,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Action Row
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            ElevatedButton.icon(
+              key: const Key('custom_effects_import_button'),
+              icon: Icon(
+                _showLocalFilePicker
+                    ? Icons.folder_off_outlined
+                    : Icons.file_upload_outlined,
+                size: 16,
+              ),
+              label: Text(
+                _showLocalFilePicker
+                    ? 'Hide File Browser'
+                    : 'Import .ZD2 File(s)...',
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: StudioTheme.colorCustom,
+                foregroundColor: Colors.black,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              onPressed: isMutatingDisabled
+                  ? null
+                  : () => _toggleFilePicker(forPedalInstall: false),
+            ),
+            const Text(
+              'Zoom ZDLF (.ZD2) format',
+              style: TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+          ],
+        ),
+
+        if (_showLocalFilePicker) ...[
+          const SizedBox(height: 10),
+          _buildFileBrowserPane(
+            isShort: isShort,
+            installToPedalMode: false,
+            isMutatingDisabled: isMutatingDisabled,
+          ),
+        ],
+
+        if (_importOutcomes.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _buildImportOutcomesBanner(),
+        ],
+
+        if (_lastRemovedEntry != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const Key('custom_effects_undo_banner'),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: StudioTheme.colorPreamp.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: StudioTheme.colorPreamp.withValues(alpha: 0.65),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.delete_outline,
+                  size: 16,
+                  color: StudioTheme.colorPreamp,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Removed "${_lastRemovedEntry!.name}" (${_lastRemovedEntry!.effectId})',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('undo_delete_custom_effect_button'),
+                  onPressed: _undoLastDelete,
+                  child: const Text(
+                    'UNDO',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: StudioTheme.colorPreamp,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
+        const SizedBox(height: 12),
+        const Divider(color: StudioTheme.surfaceBorder, height: 1),
+        const SizedBox(height: 10),
+
+        if (_entries.isEmpty)
+          Container(
+            key: const Key('custom_effects_empty_state'),
+            padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 12),
+            decoration: BoxDecoration(
+              color: StudioTheme.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: StudioTheme.surfaceBorder),
+            ),
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.extension_off, size: 32, color: Colors.grey),
+                SizedBox(height: 8),
+                Text(
+                  'No Custom Effects Imported',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white70,
+                  ),
+                ),
+                SizedBox(height: 4),
+                Text(
+                  'Import Zoom .ZD2 files to resolve third-party or custom DSP effects with full parameter labels.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                ),
+              ],
+            ),
+          )
+        else
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: isShort ? 180 : 280),
+            child: ListView.separated(
+              key: const Key('custom_effects_list'),
+              shrinkWrap: true,
+              itemCount: _entries.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 6),
+              itemBuilder: (context, index) => _buildEntryCard(
+                _entries[index],
+                isZoomConnected: isZoomConnected,
+                isMutatingDisabled: isMutatingDisabled,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildBackupsView({
+    required bool isZoomConnected,
+    required bool isMutatingDisabled,
+    required bool isShort,
+  }) {
+    if (_backupRepository == null) {
+      return Container(
+        key: const Key('backups_unavailable_state'),
+        padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 12),
+        decoration: BoxDecoration(
+          color: StudioTheme.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: StudioTheme.surfaceBorder),
+        ),
+        child: const Text(
+          'Backup repository is not configured in this session.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12, color: Colors.grey),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Automatic local backups taken before every pedal write or deletion.',
+                style: TextStyle(fontSize: 11.5, color: Colors.white70),
+              ),
+            ),
+            IconButton(
+              key: const Key('backups_refresh_button'),
+              icon: const Icon(Icons.refresh, size: 17),
+              tooltip: 'Refresh Backups',
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: _isLoadingBackups ? null : _loadBackups,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        if (_isLoadingBackups && _flstBackups.isEmpty && _zd2Backups.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else ...[
+          // Section 1: FLST_SEQ.ZT2 Backups
+          Text(
+            'FLST_SEQ.ZT2 Snapshots (${_flstBackups.length})',
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: StudioTheme.colorModulation,
+            ),
+          ),
+          const SizedBox(height: 6),
+          if (_flstBackups.isEmpty)
+            Container(
+              key: const Key('flst_backups_empty_state'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: StudioTheme.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: StudioTheme.surfaceBorder),
+              ),
+              child: const Text(
+                'No FLST_SEQ.ZT2 backups saved yet.',
+                style: TextStyle(fontSize: 11.5, color: Colors.grey),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: isShort ? 110 : 150),
+              child: ListView.separated(
+                key: const Key('flst_backups_list'),
+                shrinkWrap: true,
+                itemCount: _flstBackups.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (context, index) => _buildFlstBackupCard(
+                  _flstBackups[index],
+                  isZoomConnected: isZoomConnected,
+                  isMutatingDisabled: isMutatingDisabled,
+                ),
+              ),
+            ),
+
+          const SizedBox(height: 12),
+
+          // Section 2: .ZD2 Backups
+          Text(
+            '.ZD2 Effect Backups (${_zd2Backups.length})',
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: StudioTheme.colorCustom,
+            ),
+          ),
+          const SizedBox(height: 6),
+          if (_zd2Backups.isEmpty)
+            Container(
+              key: const Key('zd2_backups_empty_state'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: StudioTheme.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: StudioTheme.surfaceBorder),
+              ),
+              child: const Text(
+                'No .ZD2 effect backups saved yet.',
+                style: TextStyle(fontSize: 11.5, color: Colors.grey),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: isShort ? 110 : 150),
+              child: ListView.separated(
+                key: const Key('zd2_backups_list'),
+                shrinkWrap: true,
+                itemCount: _zd2Backups.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (context, index) => _buildZd2BackupCard(
+                  _zd2Backups[index],
+                  isZoomConnected: isZoomConnected,
+                  isMutatingDisabled: isMutatingDisabled,
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildFlstBackupCard(
+    FlstBackupEntry backup, {
+    required bool isZoomConnected,
+    required bool isMutatingDisabled,
+  }) {
+    final canRestore = isZoomConnected && !isMutatingDisabled;
+    return Container(
+      key: Key('flst_backup_item_${backup.filename}'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: StudioTheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: StudioTheme.surfaceBorder),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _formatTimestamp(backup.createdAt),
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${backup.sanitizedModel} • ${ZoomFlashStorageInfo.formatByteCount(backup.byteLength)}',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 10.5,
+                  color: Colors.grey.shade400,
+                ),
+              ),
+            ],
+          ),
+          OutlinedButton.icon(
+            key: Key('restore_flst_backup_${backup.filename}'),
+            icon: const Icon(Icons.restore, size: 14),
+            label: const Text('Restore to Pedal'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: StudioTheme.colorModulation,
+              side: BorderSide(
+                color: canRestore
+                    ? StudioTheme.colorModulation
+                    : StudioTheme.surfaceBorder,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            onPressed:
+                canRestore ? () => _promptRestoreFlstBackup(backup) : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildZd2BackupCard(
+    Zd2BackupEntry backup, {
+    required bool isZoomConnected,
+    required bool isMutatingDisabled,
+  }) {
+    final canReinstall = isZoomConnected && !isMutatingDisabled;
+    return Container(
+      key: Key('zd2_backup_item_${backup.filename}'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: StudioTheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: StudioTheme.surfaceBorder),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                backup.originalFilename,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${_formatTimestamp(backup.createdAt)} • ${backup.sanitizedModel} • '
+                '${ZoomFlashStorageInfo.formatByteCount(backup.byteLength)}',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 10.5,
+                  color: Colors.grey.shade400,
+                ),
+              ),
+            ],
+          ),
+          OutlinedButton.icon(
+            key: Key('reinstall_zd2_backup_${backup.filename}'),
+            icon: const Icon(Icons.system_update_alt, size: 14),
+            label: const Text('Re-install to Pedal'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: StudioTheme.colorCustom,
+              side: BorderSide(
+                color: canReinstall
+                    ? StudioTheme.colorCustom
+                    : StudioTheme.surfaceBorder,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            onPressed:
+                canReinstall ? () => _promptReinstallFromBackup(backup) : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFileBrowserPane({
+    required bool isShort,
+    required bool installToPedalMode,
+    required bool isMutatingDisabled,
+  }) {
     final fileEntries = _dirEntries.where((e) => !e.isDirectory).toList();
     final allSelected = fileEntries.isNotEmpty &&
         fileEntries.every((e) => _selectedFilePaths.contains(e.path));
@@ -823,7 +2871,9 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       decoration: BoxDecoration(
         color: StudioTheme.surface,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: StudioTheme.colorCustom.withValues(alpha: 0.5)),
+        border: Border.all(
+          color: StudioTheme.colorCustom.withValues(alpha: 0.5),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -852,7 +2902,8 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                             ? StudioTheme.colorCustom
                             : StudioTheme.surfaceBorder,
                       ),
-                      onPressed: _isBusy ? null : () => _navigateTo(loc.path),
+                      onPressed:
+                          isMutatingDisabled ? null : () => _navigateTo(loc.path),
                     ),
                   );
                 }).toList(),
@@ -871,7 +2922,9 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                 icon: const Icon(Icons.arrow_upward, size: 16),
                 tooltip: 'Parent Folder',
                 visualDensity: VisualDensity.compact,
-                onPressed: _isBusy || _currentDir.isEmpty ? null : _navigateUp,
+                onPressed: isMutatingDisabled || _currentDir.isEmpty
+                    ? null
+                    : _navigateUp,
               ),
               Container(
                 constraints: const BoxConstraints(maxWidth: 240),
@@ -906,10 +2959,10 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                   }
                 },
               ),
-              if (fileEntries.isNotEmpty) ...[
+              if (!installToPedalMode && fileEntries.isNotEmpty) ...[
                 TextButton(
                   key: const Key('zd2_select_all_button'),
-                  onPressed: _isBusy ? null : _toggleSelectAll,
+                  onPressed: isMutatingDisabled ? null : _toggleSelectAll,
                   child: Text(
                     allSelected ? 'Deselect All' : 'Select All',
                     style: const TextStyle(fontSize: 11),
@@ -932,7 +2985,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                       ),
                       minimumSize: Size.zero,
                     ),
-                    onPressed: _isBusy
+                    onPressed: isMutatingDisabled
                         ? null
                         : () {
                             final ordered = _dirEntries
@@ -978,7 +3031,10 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                           ? const Center(
                               child: Text(
                                 'No .ZD2 files found in this folder',
-                                style: TextStyle(fontSize: 12, color: Colors.grey),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey,
+                                ),
                               ),
                             )
                           : ListView.separated(
@@ -1008,9 +3064,54 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                                         color: Colors.white,
                                       ),
                                     ),
-                                    onTap: _isBusy
+                                    onTap: isMutatingDisabled
                                         ? null
                                         : () => _navigateTo(entry.path),
+                                  );
+                                }
+
+                                if (installToPedalMode) {
+                                  return ListTile(
+                                    key: Key('zd2_file_${entry.name}'),
+                                    dense: true,
+                                    visualDensity: VisualDensity.compact,
+                                    leading: const Icon(
+                                      Icons.extension,
+                                      size: 16,
+                                      color: StudioTheme.colorCustom,
+                                    ),
+                                    title: Text(
+                                      entry.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    trailing: TextButton(
+                                      key: Key(
+                                        'zd2_install_single_${entry.name}',
+                                      ),
+                                      onPressed: isMutatingDisabled
+                                          ? null
+                                          : () => _promptInstallFromFilePath(
+                                                entry.path,
+                                              ),
+                                      child: const Text(
+                                        'Install...',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: StudioTheme.colorCustom,
+                                        ),
+                                      ),
+                                    ),
+                                    onTap: isMutatingDisabled
+                                        ? null
+                                        : () => _promptInstallFromFilePath(
+                                              entry.path,
+                                            ),
                                   );
                                 }
 
@@ -1024,9 +3125,10 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                                     key: Key('zd2_checkbox_${entry.name}'),
                                     value: checked,
                                     activeColor: StudioTheme.colorCustom,
-                                    onChanged: _isBusy
+                                    onChanged: isMutatingDisabled
                                         ? null
-                                        : (_) => _toggleFileSelection(entry.path),
+                                        : (_) =>
+                                            _toggleFileSelection(entry.path),
                                   ),
                                   title: Text(
                                     entry.name,
@@ -1039,7 +3141,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                                   ),
                                   trailing: TextButton(
                                     key: Key('zd2_import_single_${entry.name}'),
-                                    onPressed: _isBusy
+                                    onPressed: isMutatingDisabled
                                         ? null
                                         : () => _importFiles([entry.path]),
                                     child: const Text(
@@ -1051,7 +3153,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                                       ),
                                     ),
                                   ),
-                                  onTap: _isBusy
+                                  onTap: isMutatingDisabled
                                       ? null
                                       : () => _toggleFileSelection(entry.path),
                                 );
@@ -1102,8 +3204,30 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     );
   }
 
-  Widget _buildEntryCard(CustomEffectEntry entry) {
+  Widget _buildEntryCard(
+    CustomEffectEntry entry, {
+    required bool isZoomConnected,
+    required bool isMutatingDisabled,
+  }) {
     final genLabel = _generationBadgeLabel(entry.generation);
+    final hasBinary = _hasBinaryByStorageKey[entry.storageKey] ?? false;
+    final isGenCompatible =
+        _isEntryGenerationCompatible(entry, _connection.activeFamily);
+    final canInstall = hasBinary && isGenCompatible && !isMutatingDisabled;
+
+    final String installTooltip;
+    if (!hasBinary) {
+      installTooltip =
+          'Raw .ZD2 binary not cached locally (metadata-only entry). Re-import the .ZD2 file to install.';
+    } else if (!isGenCompatible) {
+      installTooltip =
+          'Incompatible generation ($genLabel) for ${_connection.activeFamily.displayName}.';
+    } else if (isMutatingDisabled) {
+      installTooltip = 'Transfer in progress.';
+    } else {
+      installTooltip = 'Install to connected pedal';
+    }
+
     final metaParts = <String>[
       entry.effectId,
       '${entry.parameters.length} params',
@@ -1219,6 +3343,23 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
               ],
             ),
           ),
+          if (isZoomConnected)
+            Tooltip(
+              message: installTooltip,
+              child: IconButton(
+                key: Key('install_local_effect_${entry.effectId}'),
+                icon: Icon(
+                  Icons.system_update_alt,
+                  size: 18,
+                  color: canInstall ? StudioTheme.colorCustom : Colors.grey,
+                ),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                onPressed: canInstall
+                    ? () => _promptInstallFromLocalEntry(entry)
+                    : null,
+              ),
+            ),
           IconButton(
             key: Key('delete_custom_effect_${entry.effectId}'),
             icon: const Icon(
@@ -1237,3 +3378,46 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   }
 }
 
+class _PreviewRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color? valueColor;
+  final bool monospace;
+
+  const _PreviewRow({
+    required this.label,
+    required this.value,
+    this.valueColor,
+    this.monospace = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 92,
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 11.5, color: Colors.grey),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: valueColor ?? Colors.white,
+                fontFamily: monospace ? 'monospace' : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

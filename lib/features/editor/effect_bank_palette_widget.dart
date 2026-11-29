@@ -233,6 +233,10 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                           onTap: () => CustomEffectsDialog.show(
                             context: context,
                             editorController: widget.controller,
+                            backupRepository: widget
+                                .controller
+                                .connectionController
+                                .flstBackupRepository,
                           ),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
