@@ -20,6 +20,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val COMMAND_CHANNEL = "signal_chain/midi_command"
     private val RX_CHANNEL = "signal_chain/midi_rx"
+    private val STORAGE_CHANNEL = "com.bassmannate.signal_chain_flutter/storage"
     private val ACTION_USB_PERMISSION = "com.bassmannate.signal_chain_flutter.USB_PERMISSION"
 
     private var midiManager: MidiManager? = null
@@ -125,6 +126,13 @@ class MainActivity : FlutterActivity() {
                 rxEventSink = null
             }
         })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getFilesDir" -> result.success(applicationContext.filesDir.absolutePath)
+                else -> result.notImplemented()
+            }
+        }
     }
 }
 

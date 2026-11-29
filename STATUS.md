@@ -1,12 +1,27 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) Release Prep Complete (Hardware-Accurate Categorization, Zoom Onboard Effect Discovery, Custom `.ZD2` Effects, Missing-Effect Guards & In-App Diagnostics)  
+**Current Status:** v1.3.0 (`1.3.0+4`) Release Prep Complete + Android Persistent Internal Storage (`context.filesDir` & Safe Temp Migration)  
 **Active Milestone:** Release 1.3.0 Ready  
-**Last Updated:** 2026-11-24
+**Last Updated:** 2026-11-29
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Milestone 20.1: Android Persistent Internal Storage (`context.filesDir`) & Safe One-Time Migration
+*Status:* **Completed**
+- [x] **Android Native Storage Channel (`android/app/src/main/kotlin/com/bassmannate/signal_chain_flutter/MainActivity.kt`):**
+  * Added lightweight `com.bassmannate.signal_chain_flutter/storage` `MethodChannel` inside `configureFlutterEngine` returning `applicationContext.filesDir.absolutePath` for `"getFilesDir"`, preserving all existing USB-MIDI channels (`signal_chain/midi_command`, `signal_chain/midi_rx`).
+- [x] **Storage Root Resolver, Path Derivation & Non-Destructive Migrator (`lib/core/storage/app_storage_paths.dart`, `android_storage_channel.dart`, `android_storage_migrator.dart`):**
+  * Added `AndroidStorageChannel` with injectable seams, `AppDiagnosticsLog` integration, and graceful `Directory.systemTemp` fallback on `MissingPluginException` / `PlatformException` / empty responses.
+  * Added `AndroidStorageMigrator` for one-time, non-destructive, atomic migration of `presets/`, `setlists/`, `custom_effects/`, and `preferences.json` gated by `.android_temp_migration_v1` (preserving newer/equal destination files, skipping `source == destination` or fallback mode, isolating per-file errors, and preventing resurrection of user-deleted files).
+- [x] **Startup & Diagnostics Wiring (`lib/main.dart`, `lib/features/connection/connection_bar_widget.dart`, `lib/features/about/about_diagnostics_dialog.dart`):**
+  * Resolved and migrated Android storage root once during non-test startup while keeping `FLUTTER_TEST` strictly isolated on `InMemory*` repositories and Linux/Windows/macOS path resolution unchanged.
+  * Surfaced `Storage Root` and a `Storage` log filter chip in `AboutDiagnosticsDialog`.
+- [x] **Unit & Diagnostics Tests (`test/core/storage/android_storage_channel_test.dart`, `android_storage_migrator_test.dart`, `test/features/about/about_diagnostics_dialog_test.dart`):**
+  * Verified MethodChannel resolution & fallbacks, happy-path nested migration, timestamp conflict rules, anti-resurrection idempotency, canonical same-path/symlink guards, per-file error recovery, and `AboutDiagnosticsDialog` `Storage Root` & `Storage` log filtering (`490` total passing tests, 0 `flutter analyze --no-pub` issues).
+
+---
 
 ### 🟢 Milestone 20: Hardware-Accurate Categorization, Zoom Onboard Effect Discovery, Custom `.ZD2` Support, Missing-Effect Guards & In-App Diagnostics (v1.3.0 / `1.3.0+4`)
 *Status:* **Completed**

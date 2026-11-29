@@ -19,7 +19,8 @@ enum _LogFilter {
   connection('Connection'),
   discovery('Discovery'),
   transfer('Transfer'),
-  writes('Writes');
+  writes('Writes'),
+  storage('Storage');
 
   final String label;
 
@@ -39,6 +40,8 @@ enum _LogFilter {
             entry.category == 'Transfer';
       case _LogFilter.writes:
         return entry.category == 'Writes';
+      case _LogFilter.storage:
+        return entry.category == 'Storage';
     }
   }
 }
@@ -49,6 +52,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
   final DeviceConnectionController connectionController;
   final PatchLibraryController? libraryController;
   final CustomEffectRepository? customEffectRepository;
+  final String? storageRootPath;
   final AppDiagnosticsLog diagnosticsLog;
   final int initialTabIndex;
 
@@ -57,6 +61,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
     required this.connectionController,
     this.libraryController,
     this.customEffectRepository,
+    this.storageRootPath,
     AppDiagnosticsLog? diagnosticsLog,
     this.initialTabIndex = 0,
   }) : diagnosticsLog = diagnosticsLog ?? connectionController.diagnosticsLog;
@@ -67,6 +72,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
     required DeviceConnectionController connectionController,
     PatchLibraryController? libraryController,
     CustomEffectRepository? customEffectRepository,
+    String? storageRootPath,
     AppDiagnosticsLog? diagnosticsLog,
     int initialTabIndex = 0,
   }) {
@@ -76,6 +82,7 @@ class AboutDiagnosticsDialog extends StatefulWidget {
         connectionController: connectionController,
         libraryController: libraryController,
         customEffectRepository: customEffectRepository,
+        storageRootPath: storageRootPath,
         diagnosticsLog: diagnosticsLog,
         initialTabIndex: initialTabIndex,
       ),
@@ -159,6 +166,24 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
         '${conn.discoveredCustomIds.length} custom';
   }
 
+  String _resolveStorageRootPath() {
+    final explicitRoot = widget.storageRootPath?.trim();
+    if (explicitRoot != null && explicitRoot.isNotEmpty) {
+      return explicitRoot;
+    }
+    final libRepo = widget.libraryController?.repository;
+    if (libRepo is FileSystemPatchLibraryRepository) {
+      return libRepo.storageDir.parent.path;
+    }
+    final customRepo =
+        widget.customEffectRepository ??
+        widget.connectionController.customEffectRepository;
+    if (customRepo is FileSystemCustomEffectRepository) {
+      return customRepo.storageFile.parent.parent.path;
+    }
+    return 'In-memory (session only)';
+  }
+
   String _resolvePresetsPath() {
     final repo = widget.libraryController?.repository;
     if (repo is FileSystemPatchLibraryRepository) {
@@ -185,6 +210,7 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
       'Connection: ${_resolveConnectionSummary()}',
       'Active Device Family: ${conn.activeFamily.displayName}',
       'Onboard Effects: ${_resolveOnboardEffectsSummary()}',
+      'Storage Root: ${_resolveStorageRootPath()}',
       'Presets Storage: ${_resolvePresetsPath()}',
       'Custom Effects Storage: ${_resolveCustomEffectsPath()}',
     ];
@@ -474,6 +500,11 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
                     _SummaryRow(
                       label: 'Onboard Effects',
                       value: _resolveOnboardEffectsSummary(),
+                    ),
+                    _SummaryRow(
+                      label: 'Storage Root',
+                      value: _resolveStorageRootPath(),
+                      monospace: true,
                     ),
                     _SummaryRow(
                       label: 'Presets Path',

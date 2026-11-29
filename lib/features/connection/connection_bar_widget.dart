@@ -17,6 +17,7 @@ class ConnectionBarWidget extends StatelessWidget {
   final PatchEditorController editorController;
   final PatchLibraryController libraryController;
   final SetlistController? setlistController;
+  final String? storageRootPath;
   final VoidCallback? onToggleLibrary;
   final Future<void> Function()? onTogglePerformanceMode;
 
@@ -26,6 +27,7 @@ class ConnectionBarWidget extends StatelessWidget {
     required this.editorController,
     required this.libraryController,
     this.setlistController,
+    this.storageRootPath,
     this.onToggleLibrary,
     this.onTogglePerformanceMode,
   });
@@ -106,6 +108,7 @@ class ConnectionBarWidget extends StatelessWidget {
                 customEffectRepository:
                     editorController.customEffectRepository ??
                     connectionController.customEffectRepository,
+                storageRootPath: storageRootPath,
               ),
             );
 

@@ -76,7 +76,7 @@ Total typed effect catalog coverage: **578** Zoom MS Plus definitions + **99** Z
   - **ToneLib Zoom Four** (`.zb1f` / `.zg1f` XML-wrapped `PTCF` containers for `B1X FOUR`, `B1 FOUR`, `G1X FOUR`, `G1 FOUR`)
   - **Zoom MultiStomp Studio** (`.zptc`)
   - **Raw SysEx** (`.syx`, including Zoom `0x45` / `64 12 01`, Line 6 `0x02`, and multi-message `.syx` files)
-- **Persistent Preferences:** Default export format and app preferences persist via pure `dart:io` storage (`$XDG_CONFIG_HOME/signal_chain_flutter/preferences.json` on Linux).
+- **Persistent Cross-Platform Storage & Preferences:** Presets, setlists, custom `.ZD2` effects, and app preferences (`preferences.json`) persist via pure `dart:io` storage—using XDG directories on Linux (`$XDG_DATA_HOME` / `$XDG_CONFIG_HOME`), `%APPDATA%` on Windows, `Application Support` on macOS, and persistent internal app storage (`context.filesDir` via a zero-dependency `MethodChannel`) on Android with automatic, non-destructive one-time migration from prior Android temp storage.
 
 ---
 

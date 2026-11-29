@@ -13,7 +13,10 @@ import 'core/midi/midi_message.dart';
 import 'core/midi/midi_port_descriptor.dart';
 import 'core/midi/midi_transport.dart';
 import 'core/midi/mock_midi_transport.dart';
+import 'core/storage/android_storage_channel.dart';
+import 'core/storage/android_storage_migrator.dart';
 import 'core/storage/app_preferences_repository.dart';
+import 'core/storage/app_storage_paths.dart';
 import 'core/storage/custom_effect_repository.dart';
 import 'core/storage/file_system_custom_effect_repository.dart';
 import 'core/storage/file_system_patch_library_repository.dart';
@@ -44,9 +47,24 @@ import 'protocols/catalogs/effect_catalog.dart';
 import 'protocols/line6_bass_pod_pro_protocol.dart';
 import 'protocols/zoom_ms_plus_protocol.dart';
 
-void main() {
+bool get _isRunningInFlutterTest =>
+    const bool.fromEnvironment('FLUTTER_TEST') ||
+    Platform.environment.containsKey('FLUTTER_TEST');
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const SignalChainApp());
+  Directory? androidStorageRoot;
+  if (!_isRunningInFlutterTest && Platform.isAndroid) {
+    final storageChannel = AndroidStorageChannel();
+    final resolution = await storageChannel.resolveStorageRoot();
+    await AndroidStorageMigrator().migrate(
+      legacyRoot: storageChannel.legacyTempRoot(),
+      destinationRoot: resolution.storageRoot,
+      usedFallback: resolution.usedFallback,
+    );
+    androidStorageRoot = resolution.storageRoot;
+  }
+  runApp(SignalChainApp(androidStorageRoot: androidStorageRoot));
 }
 
 /// Root widget for Signal Chain Flutter Studio.
@@ -59,6 +77,7 @@ class SignalChainApp extends StatefulWidget {
   final PatchEditorController? editorController;
   final PatchLibraryController? libraryController;
   final SetlistController? setlistController;
+  final Directory? androidStorageRoot;
 
   const SignalChainApp({
     super.key,
@@ -70,6 +89,7 @@ class SignalChainApp extends StatefulWidget {
     this.editorController,
     this.libraryController,
     this.setlistController,
+    this.androidStorageRoot,
   });
 
   @override
@@ -133,7 +153,11 @@ class _SignalChainAppState extends State<SignalChainApp> {
         initialPatches: [zoomSample, line6Sample],
       );
     } else {
-      _libraryRepo = _createDefaultLibraryRepository(zoomSample, line6Sample);
+      _libraryRepo = _createDefaultLibraryRepository(
+        zoomSample,
+        line6Sample,
+        androidStorageRoot: widget.androidStorageRoot,
+      );
     }
 
     // 3. Initialize Controllers
@@ -154,7 +178,9 @@ class _SignalChainAppState extends State<SignalChainApp> {
           repository: _libraryRepo,
           preferencesRepository: _isRunningInWidgetTest
               ? InMemoryPreferencesRepository()
-              : _createDefaultPreferencesRepository(),
+              : _createDefaultPreferencesRepository(
+                  androidStorageRoot: widget.androidStorageRoot,
+                ),
           importFileSystem: _isRunningInWidgetTest
               ? InMemoryImportFileSystem()
               : const LocalImportFileSystem(),
@@ -165,14 +191,18 @@ class _SignalChainAppState extends State<SignalChainApp> {
     _customEffectRepo = widget.customEffectRepository ??
         (_isRunningInWidgetTest
             ? InMemoryCustomEffectRepository()
-            : _createDefaultCustomEffectRepository());
+            : _createDefaultCustomEffectRepository(
+                androidStorageRoot: widget.androidStorageRoot,
+              ));
     _editorController.setCustomEffectRepository(_customEffectRepo);
     _connectionController.setCustomEffectRepository(_customEffectRepo);
 
     _setlistRepo = widget.setlistRepository ??
         (_isRunningInWidgetTest
             ? InMemorySetlistRepository()
-            : _createDefaultSetlistRepository());
+            : _createDefaultSetlistRepository(
+                androidStorageRoot: widget.androidStorageRoot,
+              ));
 
     _setlistController = widget.setlistController ??
         SetlistController(
@@ -263,8 +293,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
     super.dispose();
   }
 
-  static bool get _isRunningInWidgetTest =>
-      Platform.environment.containsKey('FLUTTER_TEST');
+  static bool get _isRunningInWidgetTest => _isRunningInFlutterTest;
 
   static MockMidiTransport _createMockTransportWithResponders(
     Patch zoomSample,
@@ -397,7 +426,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
     return mock;
   }
 
-  static Directory _resolvePresetsDirectory() {
+  static Directory _resolvePresetsDirectory({Directory? androidStorageRoot}) {
     if (Platform.isLinux) {
       final xdgData = Platform.environment['XDG_DATA_HOME'];
       if (xdgData != null && xdgData.isNotEmpty) {
@@ -413,12 +442,14 @@ class _SignalChainAppState extends State<SignalChainApp> {
     } else if (Platform.isMacOS) {
       final home = Platform.environment['HOME'] ?? '';
       return Directory('$home/Library/Application Support/signal_chain_flutter/presets');
+    } else if (Platform.isAndroid && androidStorageRoot != null) {
+      return AppStoragePaths.fromRoot(androidStorageRoot).presetsDir;
     } else {
       return Directory('${Directory.systemTemp.path}/signal_chain_flutter/presets');
     }
   }
 
-  static File _resolvePreferencesFile() {
+  static File _resolvePreferencesFile({Directory? androidStorageRoot}) {
     if (Platform.isLinux) {
       final xdgConfig = Platform.environment['XDG_CONFIG_HOME'];
       if (xdgConfig != null && xdgConfig.isNotEmpty) {
@@ -434,23 +465,36 @@ class _SignalChainAppState extends State<SignalChainApp> {
     } else if (Platform.isMacOS) {
       final home = Platform.environment['HOME'] ?? '';
       return File('$home/Library/Application Support/signal_chain_flutter/preferences.json');
+    } else if (Platform.isAndroid && androidStorageRoot != null) {
+      return AppStoragePaths.fromRoot(androidStorageRoot).preferencesFile;
     } else {
       return File('${Directory.systemTemp.path}/signal_chain_flutter/preferences.json');
     }
   }
 
-  static AppPreferencesRepository _createDefaultPreferencesRepository() {
+  static AppPreferencesRepository _createDefaultPreferencesRepository({
+    Directory? androidStorageRoot,
+  }) {
     try {
-      return FileSystemPreferencesRepository(preferencesFile: _resolvePreferencesFile());
+      return FileSystemPreferencesRepository(
+        preferencesFile: _resolvePreferencesFile(
+          androidStorageRoot: androidStorageRoot,
+        ),
+      );
     } catch (_) {
       return InMemoryPreferencesRepository();
     }
   }
 
-  static CustomEffectRepository _createDefaultCustomEffectRepository() {
+  static CustomEffectRepository _createDefaultCustomEffectRepository({
+    Directory? androidStorageRoot,
+  }) {
     try {
-      final presetsDir = _resolvePresetsDirectory();
-      final customDir = Directory('${presetsDir.parent.path}/custom_effects');
+      final customDir = Platform.isAndroid && androidStorageRoot != null
+          ? AppStoragePaths.fromRoot(androidStorageRoot).customEffectsDir
+          : Directory(
+              '${_resolvePresetsDirectory(androidStorageRoot: androidStorageRoot).parent.path}/custom_effects',
+            );
       if (!customDir.existsSync()) {
         customDir.createSync(recursive: true);
       }
@@ -482,10 +526,15 @@ class _SignalChainAppState extends State<SignalChainApp> {
     }
   }
 
-  static SetlistRepository _createDefaultSetlistRepository() {
+  static SetlistRepository _createDefaultSetlistRepository({
+    Directory? androidStorageRoot,
+  }) {
     try {
-      final presetsDir = _resolvePresetsDirectory();
-      final setlistsDir = Directory('${presetsDir.parent.path}/setlists');
+      final setlistsDir = Platform.isAndroid && androidStorageRoot != null
+          ? AppStoragePaths.fromRoot(androidStorageRoot).setlistsDir
+          : Directory(
+              '${_resolvePresetsDirectory(androidStorageRoot: androidStorageRoot).parent.path}/setlists',
+            );
       if (!setlistsDir.existsSync()) {
         setlistsDir.createSync(recursive: true);
       }
@@ -497,10 +546,13 @@ class _SignalChainAppState extends State<SignalChainApp> {
 
   static PatchLibraryRepository _createDefaultLibraryRepository(
     Patch zoomSample,
-    Patch line6Sample,
-  ) {
+    Patch line6Sample, {
+    Directory? androidStorageRoot,
+  }) {
     try {
-      final dir = _resolvePresetsDirectory();
+      final dir = _resolvePresetsDirectory(
+        androidStorageRoot: androidStorageRoot,
+      );
       if (!dir.existsSync()) {
         dir.createSync(recursive: true);
       }
@@ -758,6 +810,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
                         editorController: _editorController,
                         libraryController: _libraryController,
                         setlistController: _setlistController,
+                        storageRootPath: widget.androidStorageRoot?.path,
                         onToggleLibrary: showLibraryPanel
                             ? null
                             : () => _scaffoldKey.currentState?.openEndDrawer(),

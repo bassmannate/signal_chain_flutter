@@ -143,18 +143,20 @@ void main() {
           find.text('1 stock, 1 cross-model, 0 custom'),
           findsOneWidget,
         );
+        expect(find.text(tempDir.path), findsOneWidget);
         expect(find.text(presetsDir.path), findsOneWidget);
         expect(find.text(customRepo.storageFile.path), findsOneWidget);
       },
     );
 
     testWidgets(
-      'renders logged entries, filters by category, copies to clipboard, and clears log',
+      'renders logged entries, filters by category including Storage, copies to clipboard, and clears log',
       (tester) async {
         final log = AppDiagnosticsLog(mirrorToDebugPrint: false);
         log.info('Connection', 'Connected to simulated pedal');
         log.warn('Writes', 'Skipped 1 missing effect slot');
         log.error('ZoomFileTransfer', 'ERR timeout reading custom file');
+        log.info('Storage', 'Resolved Android persistent storage root: /data/user/0/app/files');
 
         final transport = MockMidiTransport();
         final connection = DeviceConnectionController(
@@ -184,6 +186,7 @@ void main() {
           wrapWithApp(
             AboutDiagnosticsDialog(
               connectionController: connection,
+              storageRootPath: '/data/user/0/app/files',
               diagnosticsLog: log,
               initialTabIndex: 1,
             ),
@@ -197,12 +200,25 @@ void main() {
           find.textContaining('ERR timeout reading custom file'),
           findsOneWidget,
         );
+        expect(
+          find.textContaining('Resolved Android persistent storage root'),
+          findsOneWidget,
+        );
 
         // Filter to Writes only
         await tester.tap(find.byKey(const Key('log_filter_writes')));
         await tester.pumpAndSettle();
         expect(find.textContaining('Skipped 1 missing effect slot'), findsOneWidget);
         expect(find.textContaining('Connected to simulated pedal'), findsNothing);
+
+        // Filter to Storage only
+        await tester.tap(find.byKey(const Key('log_filter_storage')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Resolved Android persistent storage root'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Skipped 1 missing effect slot'), findsNothing);
 
         // Reset filter to All
         await tester.tap(find.byKey(const Key('log_filter_all')));
@@ -215,6 +231,10 @@ void main() {
         expect(
           copiedClipboardText,
           contains('${AppInfo.appName} v${AppInfo.version}'),
+        );
+        expect(
+          copiedClipboardText,
+          contains('Storage Root: /data/user/0/app/files'),
         );
         expect(copiedClipboardText, contains('Connected to simulated pedal'));
         expect(copiedClipboardText, contains('ERR timeout reading custom file'));
