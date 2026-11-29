@@ -227,6 +227,18 @@ class PatchEditorController extends ChangeNotifier {
   /// Resolved protocol engine from [connectionController].
   DeviceProtocol get protocol => connectionController.activeProtocol;
 
+  bool _isBlockedByMidiTransfer(String operationLabel) {
+    if (!connectionController.isMidiTransferActive) {
+      return false;
+    }
+    final reason = connectionController.midiTransferReason ?? 'active transfer';
+    diagnosticsLog.warn(
+      'Writes',
+      'Suppressed $operationLabel while MIDI transfer is active ($reason).',
+    );
+    return true;
+  }
+
   /// Evaluates [patch] against the connected hardware pedal's scanned onboard
   /// effect list (or stock catalog fallback when onboard scan was unavailable).
   ///
@@ -641,6 +653,10 @@ class PatchEditorController extends ChangeNotifier {
     _resetSessionBaseline(targetPatch);
 
     if (syncHardware && transport.isConnected && !_isHandlingIncoming) {
+      if (_isBlockedByMidiTransfer('live patch activation')) {
+        notifyListeners();
+        return;
+      }
       if (previous != null) {
         _syncPatchTransitionToDevice(previous, targetPatch);
       } else if (connectionController.activeFamily.isLine6BassPodPro) {
@@ -673,7 +689,9 @@ class PatchEditorController extends ChangeNotifier {
       _selectedSlotIndex = slotIndex;
       notifyListeners();
 
-      if (transport.isConnected && !_isHandlingIncoming) {
+      if (transport.isConnected &&
+          !_isHandlingIncoming &&
+          !_isBlockedByMidiTransfer('slot focus change')) {
         try {
           final hwSlot = _patch!.slots[slotIndex].slotIndex;
           final msg = protocol.buildSlotFocusMessage(hwSlot);
@@ -689,6 +707,13 @@ class PatchEditorController extends ChangeNotifier {
   Future<void> pullCurrentPatch() async {
     if (!transport.isConnected) {
       _errorMessage = 'Cannot pull patch: MIDI transport is not connected.';
+      notifyListeners();
+      return;
+    }
+
+    if (_isBlockedByMidiTransfer('patch pull')) {
+      _errorMessage =
+          'Cannot pull patch while MIDI transfer is active (${connectionController.midiTransferReason}).';
       notifyListeners();
       return;
     }
@@ -733,6 +758,13 @@ class PatchEditorController extends ChangeNotifier {
 
     if (!transport.isConnected) {
       _errorMessage = 'Cannot push patch: MIDI transport is not connected.';
+      notifyListeners();
+      return;
+    }
+
+    if (_isBlockedByMidiTransfer('patch push')) {
+      _errorMessage =
+          'Cannot push patch while MIDI transfer is active (${connectionController.midiTransferReason}).';
       notifyListeners();
       return;
     }
@@ -812,13 +844,22 @@ class PatchEditorController extends ChangeNotifier {
       }
 
       // Send slot switch message(s) to pedal (CC0/CC32/PC) ONLY when initiated by app UI!
-      if (notifyHardware) {
+      if (notifyHardware && !_isBlockedByMidiTransfer('slot select')) {
         final switchMessages = protocol.buildSlotSelectMessages(slotIndex);
         for (final msg in switchMessages) {
           try {
             await transport.send(msg);
           } catch (_) {}
         }
+      }
+      return;
+    }
+
+    if (_isBlockedByMidiTransfer('slot load')) {
+      if (notifyHardware) {
+        _errorMessage =
+            'Cannot load slot $slotIndex while MIDI transfer is active (${connectionController.midiTransferReason}).';
+        notifyListeners();
       }
       return;
     }
@@ -996,6 +1037,13 @@ class PatchEditorController extends ChangeNotifier {
       return;
     }
 
+    if (_isBlockedByMidiTransfer('slot #$slotIndex patch write')) {
+      _errorMessage =
+          'Cannot save to hardware while MIDI transfer is active (${connectionController.midiTransferReason}).';
+      notifyListeners();
+      return;
+    }
+
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
@@ -1142,6 +1190,12 @@ class PatchEditorController extends ChangeNotifier {
       _errorMessage = 'Cannot restore hardware bank: MIDI device is not connected.';
       notifyListeners();
       throw StateError(_errorMessage!);
+    }
+    if (_isBlockedByMidiTransfer('batch bank restore')) {
+      _errorMessage =
+          'Cannot restore hardware bank while MIDI transfer is active (${connectionController.midiTransferReason}).';
+      notifyListeners();
+      return 0;
     }
     if (patches.isEmpty) {
       return 0;
@@ -1329,6 +1383,7 @@ class PatchEditorController extends ChangeNotifier {
 
   void _syncRightOutputTapToDevice(Patch updated) {
     if (!transport.isConnected || _isHandlingIncoming) return;
+    if (_isBlockedByMidiTransfer('R-Out tap change')) return;
 
     final msg = protocol.buildRightOutputTapMessage(
       updated.effectiveRightOutputTapCode,
@@ -1412,7 +1467,9 @@ class PatchEditorController extends ChangeNotifier {
     notifyListeners();
 
     // Dispatch real-time bypass change to hardware if connected
-    if (transport.isConnected && !_isHandlingIncoming) {
+    if (transport.isConnected &&
+        !_isHandlingIncoming &&
+        !_isBlockedByMidiTransfer('slot bypass edit')) {
       try {
         final hwSlot = updatedSlot.slotIndex;
         final bypassMsg = protocol.buildSlotBypassMessage(
@@ -1783,6 +1840,7 @@ class PatchEditorController extends ChangeNotifier {
     bool forceSendMissing = false,
   }) {
     if (!transport.isConnected || _isHandlingIncoming) return;
+    if (_isBlockedByMidiTransfer('structural chain sync')) return;
     final current = _patch;
     if (current == null) return;
 
@@ -1860,6 +1918,7 @@ class PatchEditorController extends ChangeNotifier {
     bool forceSendMissing = false,
   }) {
     if (!transport.isConnected || _isHandlingIncoming) return;
+    if (_isBlockedByMidiTransfer('patch transition sync')) return;
 
     if (connectionController.activeFamily.isLine6BassPodPro) {
       try {
@@ -2021,7 +2080,9 @@ class PatchEditorController extends ChangeNotifier {
     notifyListeners();
 
     // Dispatch real-time parameter change to hardware if connected
-    if (transport.isConnected && !_isHandlingIncoming) {
+    if (transport.isConnected &&
+        !_isHandlingIncoming &&
+        !_isBlockedByMidiTransfer('live parameter edit')) {
       try {
         final hwSlot = _patch!.slots[slotIndex].slotIndex;
         final editMsg = protocol.buildParameterEditMessage(

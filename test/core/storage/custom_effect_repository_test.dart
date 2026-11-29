@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
@@ -129,26 +130,84 @@ void main() {
       expect(loaded.length, equals(1));
       expect(loaded.first.name, equals('Recovered FX'));
     });
+
+    test(
+      'stores, loads, checks, and deletes raw .ZD2 binaries atomically while staying backwards-compatible with metadata-only entries',
+      () async {
+        final metaOnly = sampleEntry(effectId: '0x04000910', name: 'Legacy Meta');
+        await repo.upsert(metaOnly);
+
+        expect(await repo.hasBinary('0x04000910', generationTag: 'zoomMsPlus'), isFalse);
+        expect(await repo.loadBinary('0x04000910', generationTag: 'zoomMsPlus'), isNull);
+
+        final rawBytes = Uint8List.fromList(
+          List<int>.generate(256, (i) => (i * 31 + 7) & 0xFF),
+        );
+        final withBinary = sampleEntry(effectId: '0x04000911', name: 'With Binary');
+        await repo.upsert(withBinary, rawBytes: rawBytes);
+
+        // Verify <customEffectsDir>/binaries/<sanitizedKey>.ZD2 exists on disk with zero leftover .tmp_
+        expect(await repo.binariesDir.exists(), isTrue);
+        final binFiles = repo.binariesDir.listSync();
+        expect(binFiles.where((f) => f.path.contains('.tmp_')), isEmpty);
+        expect(
+          File(
+            '${repo.binariesDir.path}${Platform.pathSeparator}0x04000911_zoomMsPlus.ZD2',
+          ).existsSync(),
+          isTrue,
+        );
+
+        expect(await repo.hasBinary('0x04000911', generationTag: 'zoomMsPlus'), isTrue);
+        expect(await repo.hasBinary('0x04000911'), isTrue);
+        expect(
+          await repo.loadBinary('0x04000911', generationTag: 'zoomMsPlus'),
+          equals(rawBytes),
+        );
+
+        // deleteBinary removes binary without removing metadata
+        await repo.deleteBinary('0x04000911', generationTag: 'zoomMsPlus');
+        expect(await repo.hasBinary('0x04000911', generationTag: 'zoomMsPlus'), isFalse);
+        expect((await repo.loadAll()).length, equals(2));
+
+        // saveBinary + deleteById cleans up both metadata and binary
+        await repo.saveBinary('0x04000911', rawBytes, generationTag: 'zoomMsPlus');
+        expect(await repo.hasBinary('0x04000911', generationTag: 'zoomMsPlus'), isTrue);
+        await repo.deleteById('0x04000911');
+        expect(await repo.hasBinary('0x04000911', generationTag: 'zoomMsPlus'), isFalse);
+        expect((await repo.loadAll()).map((e) => e.effectId), equals(['0x04000910']));
+      },
+    );
   });
 
   group('InMemoryCustomEffectRepository', () {
-    test('supports loadAll, upsert overwrite, deleteById, and clear', () async {
+    test('supports loadAll, upsert overwrite, deleteById, clear, and defensive binary storage', () async {
       final repo = InMemoryCustomEffectRepository();
+      final raw = Uint8List.fromList([0x5A, 0x44, 0x4C, 0x46, 1, 2, 3]);
       final entry = CustomEffectEntry(
         effectId: '0x01000099',
         name: 'Mem FX',
         importedAt: DateTime.utc(2026, 1, 1),
       );
-      await repo.upsert(entry);
+      await repo.upsert(entry, rawBytes: raw);
+      raw[4] = 99; // Mutating caller buffer must not mutate persisted binary
+
       expect((await repo.loadAll()).length, equals(1));
+      expect(await repo.hasBinary('0x01000099'), isTrue);
+      expect(
+        await repo.loadBinary('0x01000099'),
+        equals(Uint8List.fromList([0x5A, 0x44, 0x4C, 0x46, 1, 2, 3])),
+      );
 
       await repo.upsert(entry.copyWith(name: 'Mem FX Updated'));
       final updated = await repo.loadAll();
       expect(updated.length, equals(1));
       expect(updated.first.name, equals('Mem FX Updated'));
+      expect(await repo.hasBinary('0x01000099'), isTrue);
 
       await repo.deleteById('01000099');
       expect(await repo.loadAll(), isEmpty);
+      expect(await repo.hasBinary('0x01000099'), isFalse);
+      expect(await repo.loadBinary('0x01000099'), isNull);
     });
   });
 }

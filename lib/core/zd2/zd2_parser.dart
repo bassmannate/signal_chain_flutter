@@ -4,6 +4,77 @@ import 'dart:typed_data';
 import '../../models/device_family.dart';
 import '../../models/parameter_descriptor.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
+import '../../protocols/sysex_codec.dart';
+
+/// Shared hardware safety thresholds for Zoom onboard flash management.
+class ZoomFlashSafetyPolicy {
+  const ZoomFlashSafetyPolicy._();
+
+  /// Minimum free flash headroom (`100 KiB` = `102,400` bytes) that MUST remain
+  /// on a Zoom pedal after installing or replacing an onboard `.ZD2` file.
+  static const int minFreeSpaceBytes = 100 * 1024;
+
+  /// Returns true when writing [incomingFileBytes] (optionally reclaiming
+  /// [replacedFileBytes]) preserves at least [minFreeSpaceBytes] of free flash.
+  static bool hasSufficientFreeSpace({
+    required int freeBytes,
+    required int incomingFileBytes,
+    int replacedFileBytes = 0,
+  }) {
+    final projectedFree = freeBytes + replacedFileBytes - incomingFileBytes;
+    return projectedFree >= minFreeSpaceBytes;
+  }
+}
+
+/// Structured result of verifying a Zoom `.ZD2` (`ZDLF`) header CRC32 checksum.
+///
+/// ### Zoom `.ZD2` Header CRC32 Convention
+/// In `ZDLF` containers (`0x00..0x04` = `'ZDLF'`, `0x04..0x08` = `headerLength`,
+/// `0x08..0x0C` = `checksum` `uint32le`, `0x0C..0x10` = `targetMask`):
+/// - Zoom uses inverted IEEE 802.3 CRC32 (`~CRC32(slice)` = `CRC32(slice) ^ 0xFFFFFFFF`),
+///   matching Zoom PTCF (`0x45`) and file-chunk (`0x60 0x04`) CRCs.
+/// - Per `mungewell/zoom-zt2` (`decode_effect.py`), `.ZD2` files with the standard
+///   16-byte binary trailer compute `~CRC32(bytes[0x0C .. length - 16])`
+///   (`0x0C..EOF-16`), whereas trailer-less `.ZD2` containers cover `0x0C..EOF`.
+/// - Both candidate values are exposed here so hardware captures can be verified
+///   transparently without rejecting valid files during read-only inspection.
+class Zd2ChecksumValidation {
+  /// Checksum read from `.ZD2` header offset `0x08` (`uint32le`).
+  final int headerChecksum;
+
+  /// Primary expected checksum selected for this container (`0x0C..EOF-16` when
+  /// a 16-byte trailer is present or matched, otherwise `0x0C..EOF`).
+  final int computedChecksum;
+
+  /// Inverted IEEE 802.3 CRC32 over `0x0C .. bytes.length - 16` (or `null` if
+  /// buffer is shorter than `0x0C + 16`).
+  final int? checksumExcluding16ByteTrailer;
+
+  /// Inverted IEEE 802.3 CRC32 over `0x0C .. EOF`.
+  final int checksumToEof;
+
+  /// True when [headerChecksum] matches [checksumExcluding16ByteTrailer] or [checksumToEof].
+  final bool isValid;
+
+  /// Label describing which payload slice matched (`'0x0C..EOF-16'`, `'0x0C..EOF'`, or `null`).
+  final String? matchedRange;
+
+  /// Non-null human-readable diagnostic warning when [isValid] is `false`.
+  final String? warningMessage;
+
+  const Zd2ChecksumValidation({
+    required this.headerChecksum,
+    required this.computedChecksum,
+    required this.checksumExcluding16ByteTrailer,
+    required this.checksumToEof,
+    required this.isValid,
+    this.matchedRange,
+    this.warningMessage,
+  });
+
+  static String formatHex32(int value) =>
+      '0x${(value & 0xFFFFFFFF).toRadixString(16).toUpperCase().padLeft(8, '0')}';
+}
 
 /// Exception thrown when a binary buffer is not a valid Zoom `.ZD2` (`ZDLF`) file.
 class Zd2ParseException implements Exception {
@@ -44,6 +115,15 @@ class ParsedZd2Effect {
   /// Header checksum (`u32le` at `0x08`).
   final int checksum;
 
+  /// Expected inverted IEEE 802.3 CRC32 computed over the `.ZD2` payload.
+  final int computedChecksum;
+
+  /// True when [checksum] matches the computed inverted IEEE 802.3 CRC32 payload checksum.
+  final bool checksumValid;
+
+  /// Non-fatal diagnostic warning when [checksumValid] is `false`, or `null` when valid.
+  final String? checksumWarning;
+
   /// Hardware target bitmask (`u32le` at `0x0C`).
   final int targetMask;
 
@@ -67,6 +147,9 @@ class ParsedZd2Effect {
     required this.groupByte,
     required this.checksum,
     required this.targetMask,
+    this.computedChecksum = 0,
+    this.checksumValid = true,
+    this.checksumWarning,
     this.version,
     this.description,
     this.sourceFilename,
@@ -75,6 +158,14 @@ class ParsedZd2Effect {
     this.rawDspLoad,
     this.parameters = const [],
   });
+
+  /// Returns true when this `.ZD2` effect is compatible with [targetGeneration].
+  bool isCompatibleWithGeneration(DeviceGeneration targetGeneration) =>
+      Zd2Parser.isCompatibleWithGeneration(this, targetGeneration);
+
+  /// Returns true when this `.ZD2` effect is compatible with [targetFamily].
+  bool isCompatibleWithFamily(DeviceFamily targetFamily) =>
+      Zd2Parser.isCompatibleWithGeneration(this, targetFamily.generation);
 
   /// Converts this parsed `.ZD2` into an [EffectDefinition] tagged as [EffectOrigin.custom].
   EffectDefinition toEffectDefinition({
@@ -125,6 +216,157 @@ class Zd2Parser {
     'effect',
     'effectid',
   };
+
+  /// Strict 8.3 uppercase ASCII pedal filename pattern (`^[A-Z0-9_]{1,8}\.ZD2$`).
+  static final RegExp _pedalFilenamePattern = RegExp(r'^[A-Z0-9_]{1,8}\.ZD2$');
+
+  /// Validates that [filename] conforms to Zoom's onboard 8.3 uppercase ASCII
+  /// `.ZD2` naming rule (`^[A-Z0-9_]{1,8}\.ZD2$`).
+  static bool isValidPedalFilename(String filename) {
+    return _pedalFilenamePattern.hasMatch(filename);
+  }
+
+  /// Returns true when [effect] can be installed/used on [targetGeneration].
+  ///
+  /// Only Zoom `0x6E` hardware generations (`zoomMsPlus` and `zoomFour`) support
+  /// `.ZD2` effects. Generation-agnostic `.ZD2` files (`effect.generation == null`)
+  /// are accepted on both `zoomMsPlus` and `zoomFour`, whereas generation-tagged
+  /// files must match [targetGeneration].
+  static bool isCompatibleWithGeneration(
+    ParsedZd2Effect effect,
+    DeviceGeneration targetGeneration,
+  ) {
+    if (targetGeneration != DeviceGeneration.zoomMsPlus &&
+        targetGeneration != DeviceGeneration.zoomFour) {
+      return false;
+    }
+    if (effect.generation == null) {
+      return true;
+    }
+    return effect.generation == targetGeneration;
+  }
+
+  /// Returns `null` if [effect] is compatible with [targetGeneration], or a
+  /// descriptive human-readable incompatibility reason otherwise.
+  static String? validateGenerationCompatibility(
+    ParsedZd2Effect effect,
+    DeviceGeneration targetGeneration,
+  ) {
+    if (isCompatibleWithGeneration(effect, targetGeneration)) {
+      return null;
+    }
+    if (targetGeneration != DeviceGeneration.zoomMsPlus &&
+        targetGeneration != DeviceGeneration.zoomFour) {
+      return 'Target hardware generation (${targetGeneration.displayName}) does not support Zoom .ZD2 effects.';
+    }
+    return 'Effect "${effect.name}" (${effect.effectId}) targets '
+        '${effect.generation!.displayName} and is incompatible with '
+        '${targetGeneration.displayName}.';
+  }
+
+  /// Computes Zoom's inverted IEEE 802.3 CRC32 (`~CRC32`) over [bytes] from
+  /// offset `0x0C` (immediately after `ZDLF` + `headerLength` + `checksum`).
+  ///
+  /// When [exclude16ByteTrailer] is `true` (default, matching `mungewell/zoom-zt2`
+  /// `decode_effect.py`), excludes the trailing 16-byte footer (`0x0C .. length - 17`).
+  /// When `false`, covers `0x0C .. length - 1`.
+  static int calculatePayloadChecksum(
+    Uint8List bytes, {
+    bool exclude16ByteTrailer = true,
+  }) {
+    const int payloadStart = 0x0C;
+    final int payloadEnd = exclude16ByteTrailer
+        ? bytes.length - 17
+        : bytes.length - 1;
+    if (payloadEnd < payloadStart || payloadStart >= bytes.length) {
+      return 0;
+    }
+    return (SysexCodec.calculateCrc32(
+              bytes,
+              start: payloadStart,
+              end: payloadEnd,
+            ) ^
+            0xFFFFFFFF) >>>
+        0;
+  }
+
+  /// Validates the `.ZD2` header `checksum` at offset `0x08` against Zoom's
+  /// inverted IEEE 802.3 CRC32 payload checksum (`0x0C..EOF-16` and `0x0C..EOF`).
+  ///
+  /// Throws [Zd2ParseException] if [bytes] is shorter than [minHeaderBytes] or
+  /// lacks the `'ZDLF'` magic header.
+  static Zd2ChecksumValidation validateChecksum(
+    Uint8List bytes, {
+    int? sectionsEndOffset,
+  }) {
+    if (bytes.length < minHeaderBytes) {
+      throw Zd2ParseException(
+        'File is too small to validate .ZD2 checksum (${bytes.length} bytes).',
+      );
+    }
+    if (bytes[0] != 0x5A ||
+        bytes[1] != 0x44 ||
+        bytes[2] != 0x4C ||
+        bytes[3] != 0x46) {
+      throw const Zd2ParseException(
+        'Invalid .ZD2 file: missing "ZDLF" magic signature.',
+      );
+    }
+
+    final headerChecksum =
+        ByteData.sublistView(bytes).getUint32(0x08, Endian.little);
+    final crcToEof = calculatePayloadChecksum(
+      bytes,
+      exclude16ByteTrailer: false,
+    );
+    final int? crcNoTrailer = bytes.length > (0x0C + 16)
+        ? calculatePayloadChecksum(bytes, exclude16ByteTrailer: true)
+        : null;
+
+    if (crcNoTrailer != null && headerChecksum == crcNoTrailer) {
+      return Zd2ChecksumValidation(
+        headerChecksum: headerChecksum,
+        computedChecksum: crcNoTrailer,
+        checksumExcluding16ByteTrailer: crcNoTrailer,
+        checksumToEof: crcToEof,
+        isValid: true,
+        matchedRange: '0x0C..EOF-16',
+      );
+    }
+
+    if (headerChecksum == crcToEof) {
+      return Zd2ChecksumValidation(
+        headerChecksum: headerChecksum,
+        computedChecksum: crcToEof,
+        checksumExcluding16ByteTrailer: crcNoTrailer,
+        checksumToEof: crcToEof,
+        isValid: true,
+        matchedRange: '0x0C..EOF',
+      );
+    }
+
+    final has16ByteTrailer = sectionsEndOffset != null
+        ? (bytes.length - sectionsEndOffset) == 16
+        : crcNoTrailer != null;
+    final preferredComputed =
+        (has16ByteTrailer && crcNoTrailer != null) ? crcNoTrailer : crcToEof;
+
+    final candidatesDesc = crcNoTrailer != null
+        ? '${Zd2ChecksumValidation.formatHex32(crcNoTrailer)} (0x0C..EOF-16) / '
+            '${Zd2ChecksumValidation.formatHex32(crcToEof)} (0x0C..EOF)'
+        : '${Zd2ChecksumValidation.formatHex32(crcToEof)} (0x0C..EOF)';
+
+    return Zd2ChecksumValidation(
+      headerChecksum: headerChecksum,
+      computedChecksum: preferredComputed,
+      checksumExcluding16ByteTrailer: crcNoTrailer,
+      checksumToEof: crcToEof,
+      isValid: false,
+      warningMessage:
+          'Header checksum ${Zd2ChecksumValidation.formatHex32(headerChecksum)} '
+          'did not match inverted CRC32 $candidatesDesc.',
+    );
+  }
 
   /// Parses raw `.ZD2` bytes into a [ParsedZd2Effect].
   ///
@@ -239,6 +481,7 @@ class Zd2Parser {
     }
 
     final generation = _inferGeneration(targetMask, intEffectId);
+    final crcValidation = validateChecksum(bytes, sectionsEndOffset: cursor);
 
     return ParsedZd2Effect(
       effectId: effectId,
@@ -247,6 +490,9 @@ class Zd2Parser {
       groupName: groupName,
       groupByte: groupByte,
       checksum: checksum,
+      computedChecksum: crcValidation.computedChecksum,
+      checksumValid: crcValidation.isValid,
+      checksumWarning: crcValidation.warningMessage,
       targetMask: targetMask,
       version: version,
       description: description,

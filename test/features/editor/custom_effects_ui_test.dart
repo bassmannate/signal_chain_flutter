@@ -598,6 +598,67 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'CustomEffectsDialog local .ZD2 import persists raw binary bytes and restores binary on Undo delete',
+      (tester) async {
+        final h = createHarness();
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        final rawBytes = _makeZd2Bytes(
+          effectId: 0x04000977,
+          name: 'LOCAL NAM',
+          version: '1.10',
+        );
+        final fs = InMemoryImportFileSystem(
+          initialFiles: {
+            '/memory/Documents/SignalChainExports/LOCAL_NM.ZD2': rawBytes,
+          },
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                fileSystemOverride: fs,
+                initialDirectoryOverride: '/memory/Documents/SignalChainExports',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('custom_effects_import_button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('zd2_import_single_LOCAL_NM.ZD2')));
+        await tester.pumpAndSettle();
+
+        expect(await h.customRepo.hasBinary('0x04000977'), isTrue);
+        expect(await h.customRepo.loadBinary('0x04000977'), equals(rawBytes));
+
+        // Hide file browser so delete button is visible
+        await tester.tap(find.byKey(const Key('custom_effects_import_button')));
+        await tester.pumpAndSettle();
+
+        // Delete entry -> binary removed, Undo -> binary restored!
+        await tester.tap(find.byKey(const Key('delete_custom_effect_0x04000977')));
+        await tester.pumpAndSettle();
+        expect(await h.customRepo.hasBinary('0x04000977'), isFalse);
+
+        await tester.tap(find.byKey(const Key('undo_delete_custom_effect_button')));
+        await tester.pumpAndSettle();
+        expect(await h.customRepo.hasBinary('0x04000977'), isTrue);
+        expect(await h.customRepo.loadBinary('0x04000977'), equals(rawBytes));
+      },
+    );
   });
 }
 

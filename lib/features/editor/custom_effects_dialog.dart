@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -86,6 +87,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   List<CustomEffectEntry> _entries = const [];
   List<_Zd2ImportOutcome> _importOutcomes = const [];
   CustomEffectEntry? _lastRemovedEntry;
+  Uint8List? _lastRemovedBinaryBytes;
 
   @override
   void initState() {
@@ -277,6 +279,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       _isBusy = true;
       _importOutcomes = const [];
       _lastRemovedEntry = null;
+      _lastRemovedBinaryBytes = null;
     });
 
     final outcomes = <_Zd2ImportOutcome>[];
@@ -288,10 +291,16 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       try {
         final bytes = await _fileSystem.readFileBytes(path);
         final parsed = Zd2Parser.parse(bytes, sourceFilename: filename);
+        if (!parsed.checksumValid && parsed.checksumWarning != null) {
+          log.warn(
+            'CustomEffects',
+            'Checksum warning for "$filename" (${parsed.effectId}): ${parsed.checksumWarning}',
+          );
+        }
         final entry = CustomEffectEntry.fromParsedZd2(parsed);
 
         if (_repository != null) {
-          await _repository!.upsert(entry);
+          await _repository!.upsert(entry, rawBytes: bytes);
         }
         EffectCatalogRegistry.registerCustomEffect(
           entry.toEffectDefinition(),
@@ -345,7 +354,12 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   }
 
   Future<void> _deleteEntry(CustomEffectEntry entry) async {
+    Uint8List? priorBinary;
     if (_repository != null) {
+      priorBinary = await _repository!.loadBinary(
+        entry.effectId,
+        generationTag: entry.generationTag,
+      );
       await _repository!.deleteById(
         entry.effectId,
         generationTag: entry.generationTag,
@@ -360,6 +374,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     if (!mounted) return;
     setState(() {
       _lastRemovedEntry = entry;
+      _lastRemovedBinaryBytes = priorBinary;
       _importOutcomes = const [];
     });
     _syncEntriesFromRegistry();
@@ -367,10 +382,11 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
 
   Future<void> _undoLastDelete() async {
     final removed = _lastRemovedEntry;
+    final removedBytes = _lastRemovedBinaryBytes;
     if (removed == null) return;
 
     if (_repository != null) {
-      await _repository!.upsert(removed);
+      await _repository!.upsert(removed, rawBytes: removedBytes);
     }
     EffectCatalogRegistry.registerCustomEffect(
       removed.toEffectDefinition(),
@@ -381,6 +397,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     if (!mounted) return;
     setState(() {
       _lastRemovedEntry = null;
+      _lastRemovedBinaryBytes = null;
     });
     _syncEntriesFromRegistry();
   }

@@ -307,6 +307,143 @@ void main() {
         throwsA(isA<Zd2ParseException>()),
       );
     });
+
+    test(
+      'verifies inverted IEEE 802.3 CRC32 over 0x0C..EOF-16 and 0x0C..EOF, and reports non-fatal warning on mismatch',
+      () {
+        // 1. Valid 16-byte-trailer .ZD2 (0x0C..EOF-16 matching mungewell/zoom-zt2)
+        final with16Trailer = buildSyntheticZd2(
+          effectId: 0x04000901,
+          name: 'CRC OK 16',
+          sections: [
+            (tag: 'INFO', payload: buildInfoPayload(27.0)),
+          ],
+          trailer: List<int>.generate(16, (i) => i + 1),
+        );
+        final expectedNoTrailer = Zd2Parser.calculatePayloadChecksum(
+          with16Trailer,
+          exclude16ByteTrailer: true,
+        );
+        ByteData.sublistView(with16Trailer)
+            .setUint32(0x08, expectedNoTrailer, Endian.little);
+
+        final validation16 = Zd2Parser.validateChecksum(with16Trailer);
+        expect(validation16.isValid, isTrue);
+        expect(validation16.matchedRange, equals('0x0C..EOF-16'));
+        expect(validation16.warningMessage, isNull);
+
+        final parsed16 = Zd2Parser.parse(with16Trailer);
+        expect(parsed16.checksumValid, isTrue);
+        expect(parsed16.computedChecksum, equals(expectedNoTrailer));
+        expect(parsed16.checksumWarning, isNull);
+
+        // 2. Valid trailer-less .ZD2 (0x0C..EOF)
+        final noTrailer = buildSyntheticZd2(
+          effectId: 0x04000902,
+          name: 'CRC EOF',
+          sections: [
+            (tag: 'INFO', payload: buildInfoPayload(27.0)),
+          ],
+        );
+        final expectedEof = Zd2Parser.calculatePayloadChecksum(
+          noTrailer,
+          exclude16ByteTrailer: false,
+        );
+        ByteData.sublistView(noTrailer)
+            .setUint32(0x08, expectedEof, Endian.little);
+
+        final validationEof = Zd2Parser.validateChecksum(noTrailer);
+        expect(validationEof.isValid, isTrue);
+        expect(validationEof.matchedRange, equals('0x0C..EOF'));
+
+        final parsedEof = Zd2Parser.parse(noTrailer);
+        expect(parsedEof.checksumValid, isTrue);
+        expect(parsedEof.checksumWarning, isNull);
+
+        // 3. Mismatched checksum does NOT fail parse(); sets checksumValid == false with clear warning
+        final mismatched = buildSyntheticZd2(
+          checksum: 0xDEADBEEF,
+          effectId: 0x04000903,
+          name: 'CRC WARN',
+          trailer: List<int>.filled(16, 0),
+        );
+        final parsedMismatch = Zd2Parser.parse(mismatched);
+        expect(parsedMismatch.name, equals('CRC WARN'));
+        expect(parsedMismatch.checksumValid, isFalse);
+        expect(parsedMismatch.checksumWarning, contains('0xDEADBEEF'));
+      },
+    );
+
+    test(
+      'enforces 8.3 uppercase ASCII pedal filenames, generation compatibility, and ZoomFlashSafetyPolicy',
+      () {
+        // Valid 8.3 uppercase ASCII .ZD2 filenames
+        expect(Zd2Parser.isValidPedalFilename('COMP.ZD2'), isTrue);
+        expect(Zd2Parser.isValidPedalFilename('MY_NAM_1.ZD2'), isTrue);
+        expect(Zd2Parser.isValidPedalFilename('A.ZD2'), isTrue);
+        expect(Zd2Parser.isValidPedalFilename('12345678.ZD2'), isTrue);
+
+        // Invalid filenames
+        expect(Zd2Parser.isValidPedalFilename('comp.zd2'), isFalse);
+        expect(Zd2Parser.isValidPedalFilename('MY_NAM.zd2'), isFalse);
+        expect(Zd2Parser.isValidPedalFilename('TOO_LONG9.ZD2'), isFalse);
+        expect(Zd2Parser.isValidPedalFilename('.ZD2'), isFalse);
+        expect(Zd2Parser.isValidPedalFilename('HAS-DASH.ZD2'), isFalse);
+        expect(Zd2Parser.isValidPedalFilename('HAS SPACE.ZD2'), isFalse);
+        expect(Zd2Parser.isValidPedalFilename('DIR/COMP.ZD2'), isFalse);
+        expect(Zd2Parser.isValidPedalFilename('FLST_SEQ.ZT2'), isFalse);
+
+        // Generation compatibility validation
+        final msPlusFx = Zd2Parser.parse(
+          buildSyntheticZd2(targetMask: 0x00080000, name: 'MS ONLY'),
+        );
+        final fourFx = Zd2Parser.parse(
+          buildSyntheticZd2(targetMask: 0x00000080, name: 'FOUR ONLY'),
+        );
+        final agnosticFx = Zd2Parser.parse(
+          buildSyntheticZd2(targetMask: 0x00000000, name: 'ANY ZOOM'),
+        );
+
+        expect(msPlusFx.isCompatibleWithGeneration(DeviceGeneration.zoomMsPlus), isTrue);
+        expect(msPlusFx.isCompatibleWithGeneration(DeviceGeneration.zoomFour), isFalse);
+        expect(
+          Zd2Parser.validateGenerationCompatibility(msPlusFx, DeviceGeneration.zoomFour),
+          contains('incompatible'),
+        );
+
+        expect(fourFx.isCompatibleWithGeneration(DeviceGeneration.zoomFour), isTrue);
+        expect(fourFx.isCompatibleWithGeneration(DeviceGeneration.zoomMsPlus), isFalse);
+
+        expect(agnosticFx.isCompatibleWithGeneration(DeviceGeneration.zoomMsPlus), isTrue);
+        expect(agnosticFx.isCompatibleWithGeneration(DeviceGeneration.zoomFour), isTrue);
+        expect(agnosticFx.isCompatibleWithGeneration(DeviceGeneration.line6Pod), isFalse);
+
+        // ZoomFlashSafetyPolicy (100 KiB safety floor)
+        expect(ZoomFlashSafetyPolicy.minFreeSpaceBytes, equals(100 * 1024));
+        expect(
+          ZoomFlashSafetyPolicy.hasSufficientFreeSpace(
+            freeBytes: 150 * 1024,
+            incomingFileBytes: 50 * 1024,
+          ),
+          isTrue,
+        );
+        expect(
+          ZoomFlashSafetyPolicy.hasSufficientFreeSpace(
+            freeBytes: 150 * 1024,
+            incomingFileBytes: 50 * 1024 + 1,
+          ),
+          isFalse,
+        );
+        expect(
+          ZoomFlashSafetyPolicy.hasSufficientFreeSpace(
+            freeBytes: 120 * 1024,
+            incomingFileBytes: 40 * 1024,
+            replacedFileBytes: 25 * 1024,
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }
 

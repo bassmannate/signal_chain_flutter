@@ -8,7 +8,7 @@ import 'midi_transport.dart';
 
 typedef MidiResponderEntry = ({
   bool Function(MidiMessage) matcher,
-  MidiMessage Function(MidiMessage) responder,
+  MidiMessage? Function(MidiMessage) responder,
 });
 
 /// Deterministic in-memory [MidiTransport] implementation for unit tests and pedal simulation.
@@ -33,10 +33,13 @@ class MockMidiTransport extends MidiTransport {
   int _virtualZoomChunkSize = ZoomFileTransferService.defaultChunkSize;
   final Map<String, Uint8List> _virtualZoomFiles = {};
   final List<String> _virtualZoomDownloadedFiles = [];
+  ({int totalBytes, int freeBytes})? _virtualZoomFlashStorage;
   Uint8List? _openVirtualFileBytes;
   int _openVirtualFileOffset = 0;
   bool _pendingVirtualOpenPoll = false;
   bool _pendingVirtualChunkRead = false;
+  List<String> _virtualCheckMatches = const [];
+  int _virtualCheckCursor = 0;
 
   /// Returns true when this mock transport is configured to respond to (or
   /// explicitly simulate timeouts for) Zoom `0x60` read-only file transfers.
@@ -89,10 +92,24 @@ class MockMidiTransport extends MidiTransport {
     _resetVirtualFileCursor();
   }
 
+  /// Configures simulated onboard flash capacity & free space for `0x60 0x29` queries.
+  void setVirtualZoomFlashStorage({
+    required int totalBytes,
+    required int freeBytes,
+  }) {
+    _virtualZoomFlashStorage = (totalBytes: totalBytes, freeBytes: freeBytes);
+  }
+
+  /// Clears simulated `0x60 0x29` flash storage metrics.
+  void clearVirtualZoomFlashStorage() {
+    _virtualZoomFlashStorage = null;
+  }
+
   /// Disables simulated Zoom `0x60` virtual file responses and clears history.
   void clearVirtualZoomFiles() {
     _virtualZoomFiles.clear();
     _virtualZoomFilesEnabled = false;
+    _virtualZoomFlashStorage = null;
     _virtualZoomDownloadedFiles.clear();
     _resetVirtualFileCursor();
   }
@@ -111,6 +128,8 @@ class MockMidiTransport extends MidiTransport {
     _openVirtualFileOffset = 0;
     _pendingVirtualOpenPoll = false;
     _pendingVirtualChunkRead = false;
+    _virtualCheckMatches = const [];
+    _virtualCheckCursor = 0;
   }
 
   /// All messages transmitted via [send].
@@ -171,11 +190,13 @@ class MockMidiTransport extends MidiTransport {
     for (final entry in _responders) {
       if (entry.matcher(message)) {
         final reply = entry.responder(message);
-        scheduleMicrotask(() {
-          if (!_messageController.isClosed) {
-            _messageController.add(reply);
-          }
-        });
+        if (reply != null) {
+          scheduleMicrotask(() {
+            if (!_messageController.isClosed) {
+              _messageController.add(reply);
+            }
+          });
+        }
       }
     }
   }
@@ -306,8 +327,46 @@ class MockMidiTransport extends MidiTransport {
         _resetVirtualFileCursor();
         return null;
 
+      case ZoomFileTransferService.subCmdCheckOpen:
+        // F0 52 00 <modelId> 60 25 00 00 <ASCII pattern> 00 F7
+        final pattern = data.length > 8
+            ? ZoomFileTransferService.decodeOpenFilename(
+                data.sublist(8, data.length - 1),
+              ).toUpperCase()
+            : '*.*';
+        _virtualCheckMatches = _matchVirtualFilenames(pattern);
+        _virtualCheckCursor = 0;
+        if (_virtualCheckMatches.isEmpty) {
+          return ZoomFileTransferService.buildErrorReplyMessage(
+            code: -1,
+            modelId: _virtualZoomModelId,
+          );
+        }
+        final first = _virtualCheckMatches[_virtualCheckCursor++];
+        return ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
+          first,
+          subCmd: ZoomFileTransferService.subCmdCheckOpen,
+          modelId: _virtualZoomModelId,
+        );
+
+      case ZoomFileTransferService.subCmdCheckNext:
+        if (_virtualCheckCursor >= _virtualCheckMatches.length) {
+          return ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
+            '',
+            subCmd: ZoomFileTransferService.subCmdCheckNext,
+            modelId: _virtualZoomModelId,
+          );
+        }
+        final next = _virtualCheckMatches[_virtualCheckCursor++];
+        return ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
+          next,
+          subCmd: ZoomFileTransferService.subCmdCheckNext,
+          modelId: _virtualZoomModelId,
+        );
+
       case ZoomFileTransferService.subCmdCheckClose:
-        _resetVirtualFileCursor();
+        _virtualCheckMatches = const [];
+        _virtualCheckCursor = 0;
         return MidiMessage.sysEx([
           ZoomFileTransferService.manufacturerId,
           0x00,
@@ -316,9 +375,33 @@ class MockMidiTransport extends MidiTransport {
           0x00,
         ]);
 
+      case ZoomFileTransferService.subCmdFlashStorage:
+        final storage = _virtualZoomFlashStorage;
+        if (storage == null) {
+          return ZoomFileTransferService.buildErrorReplyMessage(
+            code: -1,
+            modelId: _virtualZoomModelId,
+          );
+        }
+        return ZoomFileTransferService.encodeFlashStorageReplyMessage(
+          totalBytes: storage.totalBytes,
+          freeBytes: storage.freeBytes,
+          modelId: _virtualZoomModelId,
+        );
+
       default:
         return null;
     }
+  }
+
+  List<String> _matchVirtualFilenames(String pattern) {
+    final sorted = _virtualZoomFiles.keys.toList()..sort();
+    if (pattern == '*' || pattern == '*.*' || pattern.isEmpty) {
+      return sorted;
+    }
+    final regexSrc = '^${RegExp.escape(pattern).replaceAll(r'\*', '.*').replaceAll(r'\?', '.')}\$';
+    final regex = RegExp(regexSrc, caseSensitive: false);
+    return sorted.where(regex.hasMatch).toList();
   }
 
   /// Registers an automatic responder for incoming [send] calls.
@@ -327,6 +410,15 @@ class MockMidiTransport extends MidiTransport {
   void registerResponder(
     bool Function(MidiMessage request) matcher,
     MidiMessage Function(MidiMessage request) responder,
+  ) {
+    _responders.add((matcher: matcher, responder: responder));
+  }
+
+  /// Registers an automatic responder that may handle an incoming [send] call
+  /// silently (returning `null` when hardware emits no SysEx reply).
+  void registerNullableResponder(
+    bool Function(MidiMessage request) matcher,
+    MidiMessage? Function(MidiMessage request) responder,
   ) {
     _responders.add((matcher: matcher, responder: responder));
   }

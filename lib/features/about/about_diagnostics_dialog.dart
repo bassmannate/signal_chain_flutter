@@ -166,6 +166,18 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
         '${conn.discoveredCustomIds.length} custom';
   }
 
+  String _resolveFlashStorageSummary() {
+    final info = widget.connectionController.flashStorageInfo;
+    if (info == null) {
+      return 'Not queried';
+    }
+    return info.formatSummary();
+  }
+
+  String _resolveFlstRoundTripSummary() {
+    return widget.connectionController.flstRoundTripSummary ?? 'Not verified';
+  }
+
   String _resolveStorageRootPath() {
     final explicitRoot = widget.storageRootPath?.trim();
     if (explicitRoot != null && explicitRoot.isNotEmpty) {
@@ -210,6 +222,8 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
       'Connection: ${_resolveConnectionSummary()}',
       'Active Device Family: ${conn.activeFamily.displayName}',
       'Onboard Effects: ${_resolveOnboardEffectsSummary()}',
+      'Flash Storage: ${_resolveFlashStorageSummary()}',
+      'FLST Round-Trip: ${_resolveFlstRoundTripSummary()}',
       'Storage Root: ${_resolveStorageRootPath()}',
       'Presets Storage: ${_resolvePresetsPath()}',
       'Custom Effects Storage: ${_resolveCustomEffectsPath()}',
@@ -500,6 +514,22 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
                     _SummaryRow(
                       label: 'Onboard Effects',
                       value: _resolveOnboardEffectsSummary(),
+                    ),
+                    _SummaryRow(
+                      label: 'Flash Storage',
+                      value: _resolveFlashStorageSummary(),
+                    ),
+                    _SummaryRow(
+                      label: 'FLST Round-Trip',
+                      value: _resolveFlstRoundTripSummary(),
+                      valueColor:
+                          widget.connectionController.lastFlstRoundTripPassed ==
+                                  null
+                              ? null
+                              : (widget.connectionController
+                                      .lastFlstRoundTripPassed!
+                                  ? StudioTheme.colorConnected
+                                  : StudioTheme.colorDisconnected),
                     ),
                     _SummaryRow(
                       label: 'Storage Root',

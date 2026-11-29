@@ -9,6 +9,7 @@ import '../../core/midi/midi_message.dart';
 import '../../core/midi/midi_transport.dart';
 import '../../core/midi/mock_midi_transport.dart';
 import '../../core/storage/custom_effect_repository.dart';
+import '../../core/storage/flst_backup_repository.dart';
 import '../../core/zd2/flst_seq_parser.dart';
 import '../../core/zd2/zd2_parser.dart';
 import '../../models/bank_slot_descriptor.dart';
@@ -57,11 +58,18 @@ class DeviceConnectionController extends ChangeNotifier {
   HardwareUpdateHandler? _hardwareUpdateHandler;
   dynamic _editor;
   CustomEffectRepository? _customEffectRepository;
+  FlstBackupRepository? _flstBackupRepository;
   StreamSubscription<MidiMessage>? _transportSubscription;
   Timer? _hotPlugTimer;
   bool _isHotPlugChecking = false;
 
   int? _activeHardwareSlotIndex;
+
+  // Unified exclusive MIDI transfer lock guarding PC-Mode 0x60 sessions and
+  // bulk bank sync so they never overlap with each other or live outgoing writes.
+  int _midiTransferLockCounter = 0;
+  int? _heldMidiTransferToken;
+  String? _activeMidiTransferReason;
 
   // Live hardware onboard effect inventory (populated via read-only FLST_SEQ.ZT2
   // discovery on Zoom MS+ and Zoom Four hardware; cleared on disconnect / Line 6).
@@ -71,6 +79,9 @@ class DeviceConnectionController extends ChangeNotifier {
   Set<String> _discoveredCrossModelIds = const {};
   Set<String> _discoveredCustomIds = const {};
   DeviceEffectDiscoveryResult? _lastEffectDiscoveryResult;
+  ZoomFlashStorageInfo? _flashStorageInfo;
+  bool? _lastFlstRoundTripPassed;
+  String? _flstRoundTripSummary;
   bool _isScanningEffects = false;
   String? _effectScanStatusMessage;
   String? _effectScanError;
@@ -113,6 +124,7 @@ class DeviceConnectionController extends ChangeNotifier {
     this.currentPatchTimeoutOverride,
     this.effectDiscoveryTimeoutOverride,
     CustomEffectRepository? customEffectRepository,
+    FlstBackupRepository? flstBackupRepository,
     AppDiagnosticsLog? diagnosticsLog,
     bool? isTest,
   })  : diagnosticsLog = diagnosticsLog ?? AppDiagnosticsLog.instance,
@@ -122,6 +134,7 @@ class DeviceConnectionController extends ChangeNotifier {
         _activeFamily = defaultFamily,
         _activeProtocol = _resolveProtocolForFamily(defaultFamily) {
     _customEffectRepository = customEffectRepository;
+    _flstBackupRepository = flstBackupRepository;
     _transportSubscription = transport.onMessageReceived.listen(_handleIncomingHardwareEvent);
     if (enableHotPlugPolling && !_isTest) {
       _startHotPlugPolling();
@@ -155,6 +168,50 @@ class DeviceConnectionController extends ChangeNotifier {
   /// Binds a [CustomEffectRepository] used to cache newly discovered custom `.ZD2` effects.
   void setCustomEffectRepository(CustomEffectRepository? repository) {
     _customEffectRepository = repository;
+  }
+
+  /// Currently bound [FlstBackupRepository] for immutable `FLST_SEQ.ZT2` snapshots.
+  FlstBackupRepository? get flstBackupRepository => _flstBackupRepository;
+
+  /// Binds a [FlstBackupRepository] for immutable `FLST_SEQ.ZT2` snapshots.
+  void setFlstBackupRepository(FlstBackupRepository? repository) {
+    _flstBackupRepository = repository;
+  }
+
+  /// True while an exclusive MIDI transfer (`scanInstalledEffects`, `0x60` session,
+  /// or `syncDeviceBank` / `syncAllBankSlots`) currently holds the hardware lock.
+  bool get isMidiTransferActive => _activeMidiTransferReason != null;
+
+  /// Alias for [isMidiTransferActive] indicating the MIDI device is busy with an
+  /// exclusive transfer operation.
+  bool get isDeviceBusy => isMidiTransferActive;
+
+  /// Concise description of the active exclusive MIDI transfer, or `null` when idle.
+  String? get midiTransferReason => _activeMidiTransferReason;
+
+  int? _tryAcquireMidiTransferLock(String reason) {
+    if (_activeMidiTransferReason != null) {
+      return null;
+    }
+    final token = ++_midiTransferLockCounter;
+    _heldMidiTransferToken = token;
+    _activeMidiTransferReason = reason;
+    return token;
+  }
+
+  void _releaseMidiTransferLock(int token, {bool notify = false}) {
+    if (_heldMidiTransferToken == token) {
+      _heldMidiTransferToken = null;
+      _activeMidiTransferReason = null;
+      if (notify) {
+        notifyListeners();
+      }
+    }
+  }
+
+  void _forceClearMidiTransferLock() {
+    _heldMidiTransferToken = null;
+    _activeMidiTransferReason = null;
   }
 
   void _startHotPlugPolling() {
@@ -369,6 +426,18 @@ class DeviceConnectionController extends ChangeNotifier {
   DeviceEffectDiscoveryResult? get lastEffectDiscoveryResult =>
       _lastEffectDiscoveryResult;
 
+  /// Most recent flash storage info queried via `0x60 0x29`, or `null` when
+  /// disconnected, unsupported, or not yet queried.
+  ZoomFlashStorageInfo? get flashStorageInfo => _flashStorageInfo;
+
+  /// Outcome (`true` = PASS, `false` = FAIL) of the most recent lossless
+  /// `FlstSeqDocument` round-trip verification during `scanInstalledEffects()`.
+  bool? get lastFlstRoundTripPassed => _lastFlstRoundTripPassed;
+
+  /// Human-readable summary of the most recent `FlstSeqDocument` round-trip
+  /// verification (`PASS (...)` / `FAIL (...)`), or `null` when not yet run.
+  String? get flstRoundTripSummary => _flstRoundTripSummary;
+
   /// True while a read-only Zoom onboard effect discovery scan is running.
   bool get isScanningEffects => _isScanningEffects;
 
@@ -385,6 +454,13 @@ class DeviceConnectionController extends ChangeNotifier {
     notifyListeners();
 
     if (!transport.isConnected) return;
+    if (isMidiTransferActive) {
+      diagnosticsLog.warn(
+        'Writes',
+        'Suppressed tuner toggle MIDI while MIDI transfer is active ($_activeMidiTransferReason).',
+      );
+      return;
+    }
 
     int? restoreProgramNumber = _activeHardwareSlotIndex;
     if (restoreProgramNumber == null && _editor != null) {
@@ -478,6 +554,9 @@ class DeviceConnectionController extends ChangeNotifier {
     _discoveredCrossModelIds = const {};
     _discoveredCustomIds = const {};
     _lastEffectDiscoveryResult = null;
+    _flashStorageInfo = null;
+    _lastFlstRoundTripPassed = null;
+    _flstRoundTripSummary = null;
     _isScanningEffects = false;
     _effectScanStatusMessage = null;
     _effectScanError = null;
@@ -512,10 +591,22 @@ class DeviceConnectionController extends ChangeNotifier {
     }
 
     if (_isScanningEffects) {
+      diagnosticsLog.warn(
+        'Discovery',
+        'Skipped onboard effect scan: scan is already in progress.',
+      );
       return _lastEffectDiscoveryResult ??
           DeviceEffectDiscoveryResult.failure(
             'Onboard effect scan is already in progress.',
           );
+    }
+
+    final lockToken = _tryAcquireMidiTransferLock('onboard effect scan');
+    if (lockToken == null) {
+      final msg =
+          'Cannot scan onboard effects while MIDI transfer is active ($_activeMidiTransferReason).';
+      diagnosticsLog.warn('Discovery', msg);
+      return DeviceEffectDiscoveryResult.failure(msg);
     }
 
     final sessionToken = ++_discoverySessionToken;
@@ -540,10 +631,15 @@ class DeviceConnectionController extends ChangeNotifier {
       pacingDelay: pacingDelay,
       debugLogger: (msg) {
         final isErr = msg.startsWith('ERR ');
+        final isWarn = msg.startsWith('WARN ');
         diagnosticsLog.add(
           'ZoomFileTransfer',
           msg,
-          level: isErr ? DiagnosticLogLevel.error : DiagnosticLogLevel.info,
+          level: isErr
+              ? DiagnosticLogLevel.error
+              : isWarn
+                  ? DiagnosticLogLevel.warn
+                  : DiagnosticLogLevel.info,
         );
       },
     );
@@ -595,6 +691,49 @@ class DeviceConnectionController extends ChangeNotifier {
             'FLST_SEQ.ZT2 (${flst.deviceName ?? family.displayName}): '
             '${flst.installedEntries.length}/${flst.allEntries.length} installed',
           );
+
+          // Lossless FlstSeqDocument round-trip verification (purely in-memory).
+          try {
+            final flstDoc = FlstSeqDocument.parse(flstBytes);
+            final reserialized = flstDoc.toBytes();
+            final roundTripOk = listEquals(reserialized, flstBytes);
+            _lastFlstRoundTripPassed = roundTripOk;
+            _flstRoundTripSummary =
+                '${roundTripOk ? 'PASS' : 'FAIL'} (${flstBytes.length} bytes, '
+                '${flstDoc.groupCount} groups, ${flstDoc.entryCount} entries)';
+            diagnosticsLog.add(
+              'Discovery',
+              'FLST_SEQ round-trip: $_flstRoundTripSummary',
+              level: roundTripOk
+                  ? DiagnosticLogLevel.info
+                  : DiagnosticLogLevel.error,
+            );
+          } catch (rtErr) {
+            _lastFlstRoundTripPassed = false;
+            _flstRoundTripSummary = 'FAIL ($rtErr)';
+            diagnosticsLog.error(
+              'Discovery',
+              'FLST_SEQ round-trip: $_flstRoundTripSummary',
+            );
+          }
+
+          // Best-effort read-only flash storage query (0x60 0x29).
+          try {
+            final flashInfo = await session.queryFlashStorage();
+            if (!isCancelled() && flashInfo != null) {
+              _flashStorageInfo = flashInfo;
+              diagnosticsLog.info(
+                'Discovery',
+                'Flash storage: ${flashInfo.formatSummary()}',
+              );
+            }
+          } catch (flashErr) {
+            diagnosticsLog.warn(
+              'Discovery',
+              'Flash storage query skipped: $flashErr',
+            );
+          }
+          if (isCancelled()) return;
 
           if (kDebugMode && !_isTest) {
             final expectedBpmId = family == DeviceFamily.zoomMs60bPlus
@@ -682,6 +821,14 @@ class DeviceConnectionController extends ChangeNotifier {
                 zd2Bytes,
                 sourceFilename: entry.filename,
               );
+              if (!parsedZd2.checksumValid &&
+                  parsedZd2.checksumWarning != null) {
+                diagnosticsLog.warn(
+                  'Discovery',
+                  'Custom .ZD2 "${entry.filename}" (${parsedZd2.effectId}): '
+                  '${parsedZd2.checksumWarning}',
+                );
+              }
               var customEntry = CustomEffectEntry.fromParsedZd2(parsedZd2);
               if ((customEntry.version == null ||
                       customEntry.version!.isEmpty) &&
@@ -690,7 +837,7 @@ class DeviceConnectionController extends ChangeNotifier {
               }
 
               if (repo != null) {
-                await repo.upsert(customEntry);
+                await repo.upsert(customEntry, rawBytes: zd2Bytes);
               }
               EffectCatalogRegistry.registerCustomEffect(
                 customEntry.toEffectDefinition(family),
@@ -782,12 +929,15 @@ class DeviceConnectionController extends ChangeNotifier {
         newlyCachedCustomIds: newlyCachedCustomIds,
         failedCustomFilenames: failedCustomFilenames,
         failedCustomEffects: failedCustomEffects,
+        flashStorageInfo: _flashStorageInfo,
+        flstRoundTripPassed: _lastFlstRoundTripPassed,
       );
 
       _lastEffectDiscoveryResult = result;
       _effectScanError = warning;
       _effectScanStatusMessage = null;
       _isScanningEffects = false;
+      _releaseMidiTransferLock(lockToken);
       diagnosticsLog.add(
         'Discovery',
         'Onboard discovery complete: ${stockIds.length} stock, '
@@ -830,13 +980,17 @@ class DeviceConnectionController extends ChangeNotifier {
         _effectScanError = reason;
         _effectScanStatusMessage = null;
         _isScanningEffects = false;
+        _releaseMidiTransferLock(lockToken);
         notifyListeners();
         return failure;
       }
       _isScanningEffects = false;
       _effectScanStatusMessage = null;
+      _releaseMidiTransferLock(lockToken);
       notifyListeners();
       return DeviceEffectDiscoveryResult.failure('Effect scan cancelled.');
+    } finally {
+      _releaseMidiTransferLock(lockToken);
     }
   }
 
@@ -1008,6 +1162,7 @@ class DeviceConnectionController extends ChangeNotifier {
     final previousPort = _connectedPort;
     final wasConnected = transport.isConnected || previousPort != null;
     cancelBankSync();
+    _forceClearMidiTransferLock();
     _discoverySessionToken++;
     _activeHardwareSlotIndex = null;
     _isTunerActive = false;
@@ -1057,6 +1212,13 @@ class DeviceConnectionController extends ChangeNotifier {
     }
   }
 
+  /// Alias for [syncDeviceBank] syncing all persistent hardware bank slots.
+  Future<void> syncAllBankSlots({
+    int? slotCount,
+    Duration perSlotTimeout = const Duration(milliseconds: 350),
+  }) =>
+      syncDeviceBank(slotCount: slotCount, perSlotTimeout: perSlotTimeout);
+
   /// Safely fetches the names/descriptors of hardware persistent memory slots (0–99)
   /// without locking the UI.
   ///
@@ -1069,6 +1231,23 @@ class DeviceConnectionController extends ChangeNotifier {
     if (!transport.isConnected) {
       _errorMessage = 'Cannot sync hardware bank: MIDI device is not connected.';
       notifyListeners();
+      return;
+    }
+
+    if (_isSyncingBank) {
+      diagnosticsLog.warn(
+        'Transfer',
+        'Skipped hardware bank sync: bank sync is already in progress.',
+      );
+      return;
+    }
+
+    final lockToken = _tryAcquireMidiTransferLock('hardware bank sync');
+    if (lockToken == null) {
+      diagnosticsLog.warn(
+        'Transfer',
+        'Skipped hardware bank sync: MIDI transfer already active ($_activeMidiTransferReason).',
+      );
       return;
     }
 
@@ -1192,6 +1371,7 @@ class DeviceConnectionController extends ChangeNotifier {
       _errorMessage = 'Hardware bank sync error: $e';
     } finally {
       _isSyncingBank = false;
+      _releaseMidiTransferLock(lockToken);
       notifyListeners();
     }
   }

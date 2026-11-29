@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+export 'flst_seq_document.dart';
+
 /// Exception thrown when a binary buffer cannot be parsed as a valid Zoom
 /// `FLST_SEQ.ZT2` onboard effect index file.
 class FlstParseException implements Exception {

@@ -137,6 +137,10 @@ void main() {
           'COMP.ZD2': _buildCustomZd2(effectId: 0x01000010, name: 'STOCK'),
           'TB_MK15.ZD2': _buildCustomZd2(effectId: 0x030000E0, name: 'CROSS'),
         });
+        transport.setVirtualZoomFlashStorage(
+          totalBytes: 14797620,
+          freeBytes: 8699430,
+        );
 
         // Respond to current patch request (64 13) with a patch containing the custom effect
         const proto = ZoomMsPlusProtocol(defaultFamily: DeviceFamily.zoomMs60bPlus);
@@ -243,12 +247,20 @@ void main() {
         );
         expect(connection.lastEffectDiscoveryResult?.failedCustomFilenames, isEmpty);
 
-        // Custom .ZD2 saved in CustomEffectRepository & registered in EffectCatalogRegistry
+        // Custom .ZD2 saved in CustomEffectRepository (metadata + raw binary) & registered in EffectCatalogRegistry
         final persisted = await customRepo.loadAll();
         expect(persisted.length, equals(1));
         expect(persisted.first.effectId, equals('0x04000999'));
         expect(persisted.first.name, equals('MY NAM'));
         expect(persisted.first.sourceFilename, equals('MY_NAM.ZD2'));
+        expect(await customRepo.hasBinary('0x04000999'), isTrue);
+        expect(await customRepo.loadBinary('0x04000999'), equals(myNamZd2));
+
+        // Flash storage & lossless FLST_SEQ round-trip verified during scan
+        expect(connection.flashStorageInfo?.totalBytes, equals(14797620));
+        expect(connection.flashStorageInfo?.freeBytes, equals(8699430));
+        expect(connection.lastFlstRoundTripPassed, isTrue);
+        expect(connection.flstRoundTripSummary, startsWith('PASS ('));
 
         final customDef = EffectCatalogRegistry.getDefinition(
           DeviceFamily.zoomMs60bPlus,
@@ -274,10 +286,12 @@ void main() {
         expect(crossInPalette.origin, equals(EffectOrigin.crossModel));
         expect(crossInPalette.sourceModelLabel, equals('MS-50G+'));
 
-        // 2. Disconnect -> clears hardware inventory AND removes cross-model palette overlay!
+        // 2. Disconnect -> clears hardware inventory, flash info, round-trip summary, AND removes cross-model palette overlay!
         await connection.disconnect();
         expect(connection.installedEffectIds, isNull);
         expect(connection.installedFlstEntries, isEmpty);
+        expect(connection.flashStorageInfo, isNull);
+        expect(connection.flstRoundTripSummary, isNull);
         expect(
           EffectCatalogRegistry.getEffects(DeviceFamily.zoomMs60bPlus)
               .any((e) => e.effectId.toUpperCase() == '0X030000E0'),

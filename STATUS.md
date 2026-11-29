@@ -1,12 +1,34 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) Release Prep Complete + Android Persistent Internal Storage (`context.filesDir` & Safe Temp Migration)  
-**Active Milestone:** Release 1.3.0 Ready  
+**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 1 Complete (Read-Only Protocol, Lossless `FLST_SEQ` AST & Integrity Guards)  
+**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 1 Completed  
 **Last Updated:** 2026-11-29
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 1: Read-Only Protocol, Lossless `FLST_SEQ` Serializer & Integrity Guards
+*Status:* **Completed** *(100% Read-Only Hardware Boundary — zero `60 20 01`, `60 23`, or `60 24` write/delete commands)*
+- [x] **Unified Exclusive MIDI Transfer Lock (`lib/features/connection/device_connection_controller.dart`, `lib/features/editor/patch_editor_controller.dart`):**
+  * Added token-scoped `isMidiTransferActive` / `isDeviceBusy` (`midiTransferReason`) guarding PC-Mode `0x60` sessions (`scanInstalledEffects`) and `syncAllBankSlots` / `syncDeviceBank` against overlapping execution.
+  * Updated `PatchEditorController` (and `DeviceConnectionController.setTunerActive`) to suppress outgoing live parameter, bypass, slot focus, `R-Out` tap, structural sync, transition sync, and slot/patch write MIDI while `isMidiTransferActive` is held, logging concise `'Writes'` diagnostics.
+- [x] **Read-Only Flash Space (`60 29`) & File Check/Listing (`60 25` / `60 26` / `60 27`) (`lib/protocols/zoom_file_transfer_service.dart`, `lib/features/about/about_diagnostics_dialog.dart`):**
+  * Added immutable `ZoomFlashStorageInfo` (`totalBytes`, `freeBytes`, `usedBytes`, `usedFraction`, `rawReplyBytes`) and `ZoomReadSession.queryFlashStorage()` (`F0 52 00 <modelId> 60 29 00 00 00 00 00 F7` -> `60 04 29`, supporting optional `60 00` ACK + `60 05 00` poll, full raw hex diagnostics under `ZoomFileTransfer`, and non-fatal `null` handling on timeout/rejection), wired best-effort into `scanInstalledEffects()`.
+  * Added `ZoomReadSession.fileExists` and `listFiles` (`60 25 00 00 <ASCII pattern> 00`, `60 05 00` poll when needed, `60 26` cursor loop with strict NUL termination at the first `0x00` byte, and `60 27` close in `finally`).
+  * Surfaced `Flash Storage` and `FLST Round-Trip` status in `AboutDiagnosticsDialog` and clipboard diagnostic headers.
+- [x] **Lossless `FlstSeqDocument` Serializer & Atomic `FlstBackupRepository` (`lib/core/zd2/flst_seq_document.dart`, `lib/core/zd2/flst_seq_parser.dart`, `lib/core/storage/app_storage_paths.dart`, `lib/core/storage/flst_backup_repository.dart`, `lib/core/storage/file_system_flst_backup_repository.dart`, `lib/main.dart`):**
+  * Implemented `FlstSeqDocument` preserving leading bytes, header opener/body/closer (`12..25`), all group blocks (including empty groups), 26-byte entry slices (`23..25`), and exact trailing NUL padding / EOF remainder for 100% byte-identical `toBytes()` round-tripping, verified in-memory on every `scanInstalledEffects()` pass.
+  * Added immutable `withInstalledFlag`, `withUpsertedEntry` (in-place update or pre-`<<<\0` insertion with container-size-preserving NUL padding adjustment and missing-group guards), and `withoutEntry`.
+  * Added `AppStoragePaths.flstBackupsDir` (`<storageRoot>/backups/flst_seq`) and `FlstBackupRepository` (`InMemoryFlstBackupRepository` for `FLUTTER_TEST` + atomic `FileSystemFlstBackupRepository` with immutable `<sanitizedModel>_<utcTimestamp>_FLST_SEQ.ZT2` snapshots).
+- [x] **`.ZD2` Integrity Guards & Raw Binary Storage (`lib/core/zd2/zd2_parser.dart`, `lib/core/storage/custom_effect_repository.dart`, `lib/core/storage/file_system_custom_effect_repository.dart`, `lib/features/editor/custom_effects_dialog.dart`):**
+  * Added inverted IEEE 802.3 CRC32 verification (`Zd2ChecksumValidation` / `Zd2Parser.validateChecksum` covering both `0x0C..EOF-16` and `0x0C..EOF` with non-fatal warnings), strict 8.3 uppercase ASCII `Zd2Parser.isValidPedalFilename`, target generation compatibility validation, and `ZoomFlashSafetyPolicy.minFreeSpaceBytes = 100 * 1024`.
+  * Extended `CustomEffectRepository` (`FileSystemCustomEffectRepository` under `<customEffectsDir>/binaries/<sanitizedKey>.ZD2` + `InMemoryCustomEffectRepository`) to persist/load/check/delete raw `.ZD2` binaries backwards-compatibly alongside `custom_effects.json`, wired into `CustomEffectsDialog` (including Undo delete restoration) and `DeviceConnectionController.scanInstalledEffects()`.
+- [x] **Automated Verification:**
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **506 passing tests** (`+16` new tests across `midi_transfer_lock_test.dart`, `zoom_file_transfer_service_test.dart`, `flst_seq_document_test.dart`, `flst_backup_repository_test.dart`, `zd2_parser_test.dart`, `custom_effect_repository_test.dart`, `custom_effects_ui_test.dart`, `zoom_effect_discovery_test.dart`, and `about_diagnostics_dialog_test.dart`).
+
+---
 
 ### 🟢 Milestone 20.1: Android Persistent Internal Storage (`context.filesDir`) & Safe One-Time Migration
 *Status:* **Completed**

@@ -1,18 +1,29 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'custom_effect_repository.dart';
 
-/// Pure `dart:io` atomic JSON persistence for user-imported `.ZD2` custom effects.
+/// Pure `dart:io` atomic JSON + `.ZD2` binary persistence for user-imported
+/// custom effects (`<customEffectsDir>/custom_effects.json` and
+/// `<customEffectsDir>/binaries/<sanitizedKey>.ZD2`).
 class FileSystemCustomEffectRepository extends CustomEffectRepository {
   final File storageFile;
+  static int _tempCounter = 0;
 
   const FileSystemCustomEffectRepository({required this.storageFile});
+
+  /// Directory storing raw `.ZD2` binaries (`<customEffectsDir>/binaries`).
+  Directory get binariesDir => Directory(
+        '${storageFile.parent.path}${Platform.pathSeparator}binaries',
+      );
 
   /// Convenience factory storing `custom_effects.json` inside [storageDir].
   factory FileSystemCustomEffectRepository.inDirectory(Directory storageDir) {
     return FileSystemCustomEffectRepository(
-      storageFile: File('${storageDir.path}/custom_effects.json'),
+      storageFile: File(
+        '${storageDir.path}${Platform.pathSeparator}custom_effects.json',
+      ),
     );
   }
 
@@ -83,11 +94,50 @@ class FileSystemCustomEffectRepository extends CustomEffectRepository {
     }
   }
 
+  File _binaryFileForKey(String sanitizedKey) {
+    return File(
+      '${binariesDir.path}${Platform.pathSeparator}$sanitizedKey.ZD2',
+    );
+  }
+
+  Future<File?> _resolveBinaryFile(
+    String effectId, {
+    String? generationTag,
+  }) async {
+    final exactKey = CustomEffectEntry.sanitizedBinaryKeyFor(
+      effectId,
+      generationTag: generationTag,
+    );
+    final exactFile = _binaryFileForKey(exactKey);
+    if (await exactFile.exists()) {
+      return exactFile;
+    }
+
+    if (generationTag == null && await binariesDir.exists()) {
+      final prefix =
+          '${CustomEffectEntry.normalizeEffectId(effectId).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}_';
+      await for (final entity in binariesDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = _basename(entity.path);
+        if (name.startsWith(prefix) && name.toUpperCase().endsWith('.ZD2')) {
+          return entity;
+        }
+      }
+    }
+    return null;
+  }
+
+  static String _basename(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    final idx = normalized.lastIndexOf('/');
+    return idx == -1 ? normalized : normalized.substring(idx + 1);
+  }
+
   @override
   Future<List<CustomEffectEntry>> loadAll() => _readEntries();
 
   @override
-  Future<void> upsert(CustomEffectEntry entry) async {
+  Future<void> upsert(CustomEffectEntry entry, {Uint8List? rawBytes}) async {
     final normalized = entry.copyWith(
       effectId: CustomEffectEntry.normalizeEffectId(entry.effectId),
     );
@@ -102,6 +152,109 @@ class FileSystemCustomEffectRepository extends CustomEffectRepository {
       (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
     );
     await _writeEntries(entries);
+    if (rawBytes != null) {
+      await saveBinary(
+        normalized.effectId,
+        rawBytes,
+        generationTag: normalized.generationTag,
+      );
+    }
+  }
+
+  @override
+  Future<void> saveBinary(
+    String effectId,
+    Uint8List bytes, {
+    String? generationTag,
+  }) async {
+    if (!await binariesDir.exists()) {
+      await binariesDir.create(recursive: true);
+    }
+    final key = CustomEffectEntry.sanitizedBinaryKeyFor(
+      effectId,
+      generationTag: generationTag,
+    );
+    final targetFile = _binaryFileForKey(key);
+    final tempFile = File(
+      '${targetFile.path}.tmp_${DateTime.now().microsecondsSinceEpoch}_${++_tempCounter}',
+    );
+
+    try {
+      await tempFile.writeAsBytes(bytes, flush: true);
+      try {
+        await tempFile.rename(targetFile.path);
+      } catch (_) {
+        await tempFile.copy(targetFile.path);
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      }
+    } catch (_) {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<Uint8List?> loadBinary(
+    String effectId, {
+    String? generationTag,
+  }) async {
+    final file = await _resolveBinaryFile(
+      effectId,
+      generationTag: generationTag,
+    );
+    if (file == null || !await file.exists()) {
+      return null;
+    }
+    try {
+      return await file.readAsBytes();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> hasBinary(String effectId, {String? generationTag}) async {
+    final file = await _resolveBinaryFile(
+      effectId,
+      generationTag: generationTag,
+    );
+    return file != null && await file.exists();
+  }
+
+  @override
+  Future<void> deleteBinary(String effectId, {String? generationTag}) async {
+    if (generationTag != null) {
+      final key = CustomEffectEntry.sanitizedBinaryKeyFor(
+        effectId,
+        generationTag: generationTag,
+      );
+      final file = _binaryFileForKey(key);
+      if (await file.exists()) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
+      return;
+    }
+
+    if (!await binariesDir.exists()) return;
+    final prefix =
+        '${CustomEffectEntry.normalizeEffectId(effectId).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}_';
+    await for (final entity in binariesDir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = _basename(entity.path);
+      if (name.startsWith(prefix) && name.toUpperCase().endsWith('.ZD2')) {
+        try {
+          await entity.delete();
+        } catch (_) {}
+      }
+    }
   }
 
   @override
@@ -121,11 +274,22 @@ class FileSystemCustomEffectRepository extends CustomEffectRepository {
     if (entries.length != before) {
       await _writeEntries(entries);
     }
+    await deleteBinary(effectId, generationTag: generationTag);
   }
 
   @override
   Future<void> clear() async {
     await _writeEntries(const []);
+    if (await binariesDir.exists()) {
+      await for (final entity in binariesDir.list(followLinks: false)) {
+        if (entity is File &&
+            _basename(entity.path).toUpperCase().endsWith('.ZD2')) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    }
   }
 }
 

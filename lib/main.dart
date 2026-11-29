@@ -19,9 +19,11 @@ import 'core/storage/app_preferences_repository.dart';
 import 'core/storage/app_storage_paths.dart';
 import 'core/storage/custom_effect_repository.dart';
 import 'core/storage/file_system_custom_effect_repository.dart';
+import 'core/storage/file_system_flst_backup_repository.dart';
 import 'core/storage/file_system_patch_library_repository.dart';
 import 'core/storage/file_system_preferences_repository.dart';
 import 'core/storage/file_system_setlist_repository.dart';
+import 'core/storage/flst_backup_repository.dart';
 import 'core/storage/in_memory_patch_library_repository.dart';
 import 'core/storage/patch_library_repository.dart';
 import 'core/storage/setlist_repository.dart';
@@ -73,6 +75,7 @@ class SignalChainApp extends StatefulWidget {
   final PatchLibraryRepository? libraryRepository;
   final SetlistRepository? setlistRepository;
   final CustomEffectRepository? customEffectRepository;
+  final FlstBackupRepository? flstBackupRepository;
   final DeviceConnectionController? connectionController;
   final PatchEditorController? editorController;
   final PatchLibraryController? libraryController;
@@ -85,6 +88,7 @@ class SignalChainApp extends StatefulWidget {
     this.libraryRepository,
     this.setlistRepository,
     this.customEffectRepository,
+    this.flstBackupRepository,
     this.connectionController,
     this.editorController,
     this.libraryController,
@@ -101,6 +105,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
   late final PatchLibraryRepository _libraryRepo;
   late final SetlistRepository _setlistRepo;
   late final CustomEffectRepository _customEffectRepo;
+  late final FlstBackupRepository _flstBackupRepo;
   late final DeviceConnectionController _connectionController;
   late final PatchEditorController _editorController;
   late final PatchLibraryController _libraryController;
@@ -196,6 +201,14 @@ class _SignalChainAppState extends State<SignalChainApp> {
               ));
     _editorController.setCustomEffectRepository(_customEffectRepo);
     _connectionController.setCustomEffectRepository(_customEffectRepo);
+
+    _flstBackupRepo = widget.flstBackupRepository ??
+        (_isRunningInWidgetTest
+            ? InMemoryFlstBackupRepository()
+            : _createDefaultFlstBackupRepository(
+                androidStorageRoot: widget.androidStorageRoot,
+              ));
+    _connectionController.setFlstBackupRepository(_flstBackupRepo);
 
     _setlistRepo = widget.setlistRepository ??
         (_isRunningInWidgetTest
@@ -501,6 +514,26 @@ class _SignalChainAppState extends State<SignalChainApp> {
       return FileSystemCustomEffectRepository.inDirectory(customDir);
     } catch (_) {
       return InMemoryCustomEffectRepository();
+    }
+  }
+
+  static FlstBackupRepository _createDefaultFlstBackupRepository({
+    Directory? androidStorageRoot,
+  }) {
+    try {
+      final paths = Platform.isAndroid && androidStorageRoot != null
+          ? AppStoragePaths.fromRoot(androidStorageRoot)
+          : AppStoragePaths.fromRoot(
+              _resolvePresetsDirectory(
+                androidStorageRoot: androidStorageRoot,
+              ).parent,
+            );
+      return FileSystemFlstBackupRepository(
+        backupsDir: paths.flstBackupsDir,
+        zd2BackupsDir: paths.zd2BackupsDir,
+      );
+    } catch (_) {
+      return InMemoryFlstBackupRepository();
     }
   }
 

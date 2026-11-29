@@ -87,6 +87,26 @@ class CustomEffectEntry {
   String get storageKey =>
       '${normalizeEffectId(effectId)}|${generationTag ?? 'any'}';
 
+  /// Filesystem-safe binary key (`<normalizedId>_<generationScope>`) used for
+  /// `<customEffectsDir>/binaries/<sanitizedKey>.ZD2`.
+  String get sanitizedBinaryKey =>
+      sanitizedBinaryKeyFor(effectId, generationTag: generationTag);
+
+  /// Computes the filesystem-safe binary key for [effectId] and optional [generationTag].
+  static String sanitizedBinaryKeyFor(
+    String effectId, {
+    String? generationTag,
+  }) {
+    final safeId = normalizeEffectId(
+      effectId,
+    ).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final rawGen = generationTag?.trim();
+    final safeGen = (rawGen == null || rawGen.isEmpty)
+        ? 'any'
+        : rawGen.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    return '${safeId}_$safeGen';
+  }
+
   /// Converts this entry into a catalog [EffectDefinition] for [family].
   EffectDefinition toEffectDefinition([
     DeviceFamily family = DeviceFamily.zoomMs60bPlus,
@@ -229,7 +249,8 @@ class CustomEffectEntry {
       );
 }
 
-/// Abstract persistence interface for user-imported local `.ZD2` custom effects.
+/// Abstract persistence interface for user-imported local `.ZD2` custom effects
+/// and their optional raw `.ZD2` binaries.
 abstract class CustomEffectRepository {
   const CustomEffectRepository();
 
@@ -237,19 +258,41 @@ abstract class CustomEffectRepository {
   Future<List<CustomEffectEntry>> loadAll();
 
   /// Inserts or replaces a [CustomEffectEntry] (keyed by normalized uppercase hex
-  /// `effectId` + optional generation scope).
-  Future<void> upsert(CustomEffectEntry entry);
+  /// `effectId` + optional generation scope), optionally persisting [rawBytes]
+  /// when provided.
+  Future<void> upsert(CustomEffectEntry entry, {Uint8List? rawBytes});
 
-  /// Deletes persisted entry/entries matching [effectId] (optionally scoped by [generationTag]).
+  /// Persists raw `.ZD2` [bytes] for [effectId] (and optional [generationTag]).
+  Future<void> saveBinary(
+    String effectId,
+    Uint8List bytes, {
+    String? generationTag,
+  });
+
+  /// Loads raw `.ZD2` bytes for [effectId] (and optional [generationTag]), or
+  /// returns `null` if only metadata was stored or no matching binary exists.
+  Future<Uint8List?> loadBinary(String effectId, {String? generationTag});
+
+  /// Returns true when raw `.ZD2` bytes are persisted for [effectId]
+  /// (and optional [generationTag]).
+  Future<bool> hasBinary(String effectId, {String? generationTag});
+
+  /// Deletes persisted raw `.ZD2` binary/binaries matching [effectId]
+  /// (optionally scoped by [generationTag]) without removing metadata.
+  Future<void> deleteBinary(String effectId, {String? generationTag});
+
+  /// Deletes persisted entry/entries (and associated raw `.ZD2` binaries)
+  /// matching [effectId] (optionally scoped by [generationTag]).
   Future<void> deleteById(String effectId, {String? generationTag});
 
-  /// Removes all persisted custom effects.
+  /// Removes all persisted custom effects and raw `.ZD2` binaries.
   Future<void> clear();
 }
 
 /// Deterministic in-memory implementation of [CustomEffectRepository] for tests and fallback.
 class InMemoryCustomEffectRepository extends CustomEffectRepository {
   final Map<String, CustomEffectEntry> _entries = {};
+  final Map<String, Uint8List> _binaries = {};
 
   InMemoryCustomEffectRepository({Iterable<CustomEffectEntry>? initialEntries}) {
     if (initialEntries != null) {
@@ -270,11 +313,81 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
   }
 
   @override
-  Future<void> upsert(CustomEffectEntry entry) async {
+  Future<void> upsert(CustomEffectEntry entry, {Uint8List? rawBytes}) async {
     final normalized = entry.copyWith(
       effectId: CustomEffectEntry.normalizeEffectId(entry.effectId),
     );
     _entries[normalized.storageKey] = normalized;
+    if (rawBytes != null) {
+      _binaries[normalized.sanitizedBinaryKey] = Uint8List.fromList(rawBytes);
+    }
+  }
+
+  @override
+  Future<void> saveBinary(
+    String effectId,
+    Uint8List bytes, {
+    String? generationTag,
+  }) async {
+    final key = CustomEffectEntry.sanitizedBinaryKeyFor(
+      effectId,
+      generationTag: generationTag,
+    );
+    _binaries[key] = Uint8List.fromList(bytes);
+  }
+
+  String? _resolveInMemoryBinaryKey(String effectId, {String? generationTag}) {
+    final exactKey = CustomEffectEntry.sanitizedBinaryKeyFor(
+      effectId,
+      generationTag: generationTag,
+    );
+    if (_binaries.containsKey(exactKey)) {
+      return exactKey;
+    }
+    if (generationTag == null) {
+      final prefix =
+          '${CustomEffectEntry.normalizeEffectId(effectId).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}_';
+      for (final k in _binaries.keys) {
+        if (k.startsWith(prefix)) {
+          return k;
+        }
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<Uint8List?> loadBinary(
+    String effectId, {
+    String? generationTag,
+  }) async {
+    final key = _resolveInMemoryBinaryKey(
+      effectId,
+      generationTag: generationTag,
+    );
+    if (key == null) return null;
+    return Uint8List.fromList(_binaries[key]!);
+  }
+
+  @override
+  Future<bool> hasBinary(String effectId, {String? generationTag}) async {
+    return _resolveInMemoryBinaryKey(effectId, generationTag: generationTag) !=
+        null;
+  }
+
+  @override
+  Future<void> deleteBinary(String effectId, {String? generationTag}) async {
+    if (generationTag != null) {
+      final key = CustomEffectEntry.sanitizedBinaryKeyFor(
+        effectId,
+        generationTag: generationTag,
+      );
+      _binaries.remove(key);
+      return;
+    }
+    final prefix =
+        '${CustomEffectEntry.normalizeEffectId(effectId).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}_';
+    _binaries.removeWhere((k, _) => k.startsWith(prefix));
   }
 
   @override
@@ -289,11 +402,13 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
       }
       return true;
     });
+    await deleteBinary(effectId, generationTag: generationTag);
   }
 
   @override
   Future<void> clear() async {
     _entries.clear();
+    _binaries.clear();
   }
 }
 

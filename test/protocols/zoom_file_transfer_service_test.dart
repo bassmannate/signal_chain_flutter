@@ -2,11 +2,15 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:signal_chain_flutter/core/diagnostics/app_diagnostics_log.dart';
 import 'package:signal_chain_flutter/core/midi/linux_alsa_midi_transport.dart';
 import 'package:signal_chain_flutter/core/midi/midi_message.dart';
 import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
+import 'package:signal_chain_flutter/protocols/sysex_codec.dart';
 import 'package:signal_chain_flutter/protocols/zoom_file_transfer_service.dart';
+
+import '../helpers/mock_zoom_flash_device.dart';
 
 void main() {
   group('ZoomFileTransferService', () {
@@ -437,6 +441,595 @@ void main() {
 
         await sub.cancel();
         await alsa.dispose();
+      },
+    );
+
+    test(
+      'queryFlashStorage (60 29) decodes real hardware 60 04 29 reply, supports 60 00 + 60 05 poll, logs raw hex, and handles timeout/error cleanly',
+      () async {
+        // Real hardware capture from mungewell/zoom-zt2:
+        // F0 52 00 6E 60 04 29 01 00 08 00 34 16 07 07 00 26 7C 12 04 00 00 00 00 00 00 F7
+        final hardwareReply = MidiMessage(Uint8List.fromList([
+          0xF0, 0x52, 0x00, 0x6E, 0x60, 0x04, 0x29, 0x01, 0x00, 0x08, 0x00,
+          0x34, 0x16, 0x07, 0x07, 0x00,
+          0x26, 0x7C, 0x12, 0x04, 0x00,
+          0x00, 0x00, 0x00, 0x00, 0x00,
+          0xF7,
+        ]));
+
+        final expectedTotal = 0x34 | (0x16 << 7) | (0x07 << 14) | (0x07 << 21);
+        final expectedFree = 0x26 | (0x7C << 7) | (0x12 << 14) | (0x04 << 21);
+        expect(expectedTotal, equals(14797620));
+        expect(expectedFree, equals(8699430));
+
+        // Verify builder produces exact 12-byte request: F0 52 00 6E 60 29 00 00 00 00 00 F7
+        expect(
+          ZoomFileTransferService.buildFlashStorageQueryMessage().data,
+          equals(Uint8List.fromList([
+            0xF0, 0x52, 0x00, 0x6E, 0x60, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF7,
+          ])),
+        );
+        expect(
+          ZoomFileTransferService.encodeFlashStorageReplyMessage(
+            totalBytes: expectedTotal,
+            freeBytes: expectedFree,
+          ).data,
+          equals(hardwareReply.data),
+        );
+
+        // 1. Direct 60 04 29 reply + full raw hex logging
+        final transport = MockMidiTransport(initialPorts: [port]);
+        transport.setVirtualZoomFiles({'FLST_SEQ.ZT2': Uint8List.fromList([1, 2, 3])});
+        transport.setVirtualZoomFlashStorage(
+          totalBytes: expectedTotal,
+          freeBytes: expectedFree,
+        );
+        await transport.connect(port.id);
+        addTearDown(() => transport.dispose());
+
+        final debugLines = <String>[];
+        final service = ZoomFileTransferService(
+          transport: transport,
+          packetTimeout: const Duration(milliseconds: 80),
+          pcModeAckTimeout: const Duration(milliseconds: 40),
+          closeAckTimeout: const Duration(milliseconds: 40),
+          debugLogger: debugLines.add,
+        );
+
+        final info = await service.queryFlashStorage();
+        expect(info, isNotNull);
+        expect(info!.totalBytes, equals(14797620));
+        expect(info.freeBytes, equals(8699430));
+        expect(info.usedBytes, equals(14797620 - 8699430));
+        expect(info.usedFraction, closeTo(6098190 / 14797620, 1e-6));
+        expect(info.rawReplyBytes, equals(hardwareReply.data));
+        // rawReplyBytes is immutable
+        expect(() => info.rawReplyBytes[0] = 0x00, throwsUnsupportedError);
+        // Raw hex was logged under debugLogger
+        expect(
+          debugLines.any(
+            (l) => l.contains('34 16 07 07 00 26 7C 12 04 00'),
+          ),
+          isTrue,
+        );
+
+        // 2. Two-step 60 00 ACK -> 60 05 00 poll -> 60 04 29 reply
+        final polledTransport = MockMidiTransport(initialPorts: [port]);
+        await polledTransport.connect(port.id);
+        addTearDown(() => polledTransport.dispose());
+        polledTransport.registerResponder(
+          (req) => req.isSysEx && req.data.length >= 6 && req.data[4] == 0x60 && req.data[5] == 0x29,
+          (_) => MidiMessage.sysEx([0x52, 0x00, 0x6E, 0x60, 0x00]),
+        );
+        polledTransport.registerResponder(
+          (req) => req.isSysEx && req.data.length >= 6 && req.data[4] == 0x60 && req.data[5] == 0x05,
+          (_) => hardwareReply,
+        );
+        final polledInfo = await ZoomFileTransferService(
+          transport: polledTransport,
+          packetTimeout: const Duration(milliseconds: 80),
+          pcModeAckTimeout: const Duration(milliseconds: 20),
+        ).queryFlashStorage();
+        expect(polledInfo, equals(info));
+
+        // 3. Non-zero 60 03 rejection and timeout both return null cleanly without throwing
+        transport.clearVirtualZoomFlashStorage();
+        expect(await service.queryFlashStorage(), isNull);
+
+        final silentTransport = MockMidiTransport(initialPorts: [port]);
+        await silentTransport.connect(port.id);
+        addTearDown(() => silentTransport.dispose());
+        final timedOut = await ZoomFileTransferService(
+          transport: silentTransport,
+          packetTimeout: const Duration(milliseconds: 25),
+          pcModeAckTimeout: const Duration(milliseconds: 15),
+        ).queryFlashStorage();
+        expect(timedOut, isNull);
+
+        // Truncated frame returns null from parseFlashStorageReply
+        expect(
+          ZoomFileTransferService.parseFlashStorageReply(
+            MidiMessage.sysEx([0x52, 0x00, 0x6E, 0x60, 0x04, 0x29, 0x01]),
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'fileExists and listFiles (60 25 / 60 26 / 60 27) strictly NUL-terminate filenames, support 60 05 poll, and always send 60 27 in finally',
+      () async {
+        // 1. Strict NUL termination at first 0x00 inside filename field (ignoring trailing garbage)
+        final dirtyEntry = ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
+          'COMP.ZD2',
+          trailingBytesAfterNul: const [0x47, 0x41, 0x52, 0x42], // "GARB"
+        );
+        expect(
+          ZoomFileTransferService.parseFileCheckEntryReply(dirtyEntry),
+          equals('COMP.ZD2'),
+        );
+
+        // Verify exact outgoing 60 25 00 00 <ASCII pattern> 00 F7 bytes
+        expect(
+          ZoomFileTransferService.buildFileCheckOpenMessage('*.*').data,
+          equals(Uint8List.fromList([
+            0xF0, 0x52, 0x00, 0x6E, 0x60, 0x25, 0x00, 0x00,
+            0x2A, 0x2E, 0x2A, 0x00,
+            0xF7,
+          ])),
+        );
+        expect(
+          ZoomFileTransferService.buildFileCheckNextMessage(pattern: '*.ZD2').data,
+          equals(Uint8List.fromList([
+            0xF0, 0x52, 0x00, 0x6E, 0x60, 0x26, 0x00, 0x00,
+            0x2A, 0x2E, 0x5A, 0x44, 0x32, 0x00,
+            0xF7,
+          ])),
+        );
+
+        // 2. End-to-end virtual listing & fileExists inside one read session
+        final transport = MockMidiTransport(initialPorts: [port]);
+        transport.setVirtualZoomFiles({
+          'FLST_SEQ.ZT2': Uint8List.fromList([1]),
+          'COMP.ZD2': Uint8List.fromList([2]),
+          'MY_NAM.ZD2': Uint8List.fromList([3]),
+        });
+        await transport.connect(port.id);
+        addTearDown(() => transport.dispose());
+
+        final service = ZoomFileTransferService(
+          transport: transport,
+          packetTimeout: const Duration(milliseconds: 80),
+          pcModeAckTimeout: const Duration(milliseconds: 30),
+          closeAckTimeout: const Duration(milliseconds: 30),
+        );
+
+        await service.runReadSession((session) async {
+          expect(await session.fileExists('MY_NAM.ZD2'), isTrue);
+          expect(await session.fileExists('MISSING.ZD2'), isFalse);
+          expect(
+            await session.listFiles(pattern: '*.*'),
+            equals(['COMP.ZD2', 'FLST_SEQ.ZT2', 'MY_NAM.ZD2']),
+          );
+          expect(
+            await session.listFiles(pattern: '*.ZD2'),
+            equals(['COMP.ZD2', 'MY_NAM.ZD2']),
+          );
+        });
+
+        // Verify 60 27 was sent for every 60 25 check/list operation (4 total)
+        final close27Count = transport.sentMessages
+            .where((m) => m.isSysEx && m.data.length >= 6 && m.data[4] == 0x60 && m.data[5] == 0x27)
+            .length;
+        expect(close27Count, equals(4));
+
+        // 3. Verify 60 00 ACK + 60 05 00 poll lockstep AND 60 27 close on mid-loop timeout
+        final ackPollTransport = MockMidiTransport(initialPorts: [port]);
+        await ackPollTransport.connect(port.id);
+        addTearDown(() => ackPollTransport.dispose());
+
+        int pollStep = 0;
+        ackPollTransport.registerResponder(
+          (req) =>
+              req.isSysEx &&
+              req.data.length >= 6 &&
+              req.data[4] == 0x60 &&
+              (req.data[5] == 0x25 || req.data[5] == 0x26),
+          (_) => MidiMessage.sysEx([0x52, 0x00, 0x6E, 0x60, 0x00]),
+        );
+        ackPollTransport.registerResponder(
+          (req) =>
+              req.isSysEx &&
+              req.data.length >= 6 &&
+              req.data[4] == 0x60 &&
+              req.data[5] == 0x05,
+          (_) {
+            pollStep++;
+            if (pollStep == 1) {
+              return ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
+                'FIRST.ZD2',
+                subCmd: 0x25,
+                trailingBytesAfterNul: const [0x7A, 0x7A],
+              );
+            }
+            // Second poll times out (return echoed poll ignored by isZoomReply)
+            return ZoomFileTransferService.buildPollMessage();
+          },
+        );
+
+        await expectLater(
+          () => ZoomFileTransferService(
+            transport: ackPollTransport,
+            packetTimeout: const Duration(milliseconds: 25),
+            pcModeAckTimeout: const Duration(milliseconds: 15),
+            closeAckTimeout: const Duration(milliseconds: 15),
+          ).listFiles(),
+          throwsA(isA<TimeoutException>()),
+        );
+
+        // Even on mid-list timeout, 60 27 close + 0x53 + 0x50 MUST be emitted in finally!
+        final sentSubCmds = ackPollTransport.sentMessages
+            .where((m) => m.isSysEx && m.data.length >= 6 && m.data[4] == 0x60)
+            .map((m) => m.data[5])
+            .toList();
+        expect(sentSubCmds, contains(0x27));
+      },
+    );
+
+    test(
+      'verifies exact byte framing and CRC32 for 60 24 (delete), 60 20 01 (open-write), and 60 23 (write-chunk)',
+      () {
+        // 1. Delete (60 24): F0 52 00 6E 60 24 <ASCII filename> 00 F7 (NO extra zero bytes)
+        final delMsg = ZoomFileTransferService.buildDeleteFileMessage(
+          'path/to/BPM_MDL.ZD2',
+        );
+        expect(
+          delMsg.data,
+          equals(Uint8List.fromList([
+            0xF0, 0x52, 0x00, 0x6E, 0x60, 0x24,
+            0x42, 0x50, 0x4D, 0x5F, 0x4D, 0x44, 0x4C, 0x2E, 0x5A, 0x44, 0x32,
+            0x00, 0xF7,
+          ])),
+        );
+
+        // 2. Open for Write (60 20 01): exactly 9 zero bytes after 0x01
+        final openWriteMsg =
+            ZoomFileTransferService.buildOpenFileForWriteMessage('BPM_MDL.ZD2');
+        expect(
+          openWriteMsg.data,
+          equals(Uint8List.fromList([
+            0xF0, 0x52, 0x00, 0x6E, 0x60, 0x20, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x42, 0x50, 0x4D, 0x5F, 0x4D, 0x44, 0x4C, 0x2E, 0x5A, 0x44, 0x32,
+            0x00, 0xF7,
+          ])),
+        );
+
+        // 3. Write Chunk (60 23): single-chunk and 512B max-chunk round-trip + CRC32
+        for (final size in [1, 7, 8, 127, 128, 333, 512]) {
+          final raw = Uint8List.fromList(
+            List<int>.generate(size, (i) => (i * 29 + 0x81) & 0xFF),
+          );
+          final chunkMsg = ZoomFileTransferService.buildWriteChunkMessage(raw);
+          final packed = SysexCodec.pack8BitTo7Bit(raw);
+          final crc5 = SysexCodec.calculateZoom7BitCrc(raw);
+
+          expect(
+            chunkMsg.data,
+            equals(Uint8List.fromList([
+              0xF0, 0x52, 0x00, 0x6E, 0x60, 0x23, 0x40,
+              0x00, 0x00, 0x00, 0x00,
+              size & 0x7F,
+              (size >> 7) & 0x7F,
+              0x00, 0x00, 0x00,
+              ...packed,
+              ...crc5,
+              0xF7,
+            ])),
+          );
+
+          final decoded = ZoomFileTransferService.decodeWriteChunkMessage(
+            chunkMsg.data,
+          );
+          expect(decoded, equals(raw));
+        }
+
+        // Enforce 1 <= rawChunk.length <= 512
+        expect(
+          () => ZoomFileTransferService.buildWriteChunkMessage(Uint8List(0)),
+          throwsA(isA<ZoomFileTransferException>()),
+        );
+        expect(
+          () => ZoomFileTransferService.buildWriteChunkMessage(Uint8List(513)),
+          throwsA(isA<ZoomFileTransferException>()),
+        );
+
+        // Corrupted write-chunk CRC32 or payload must throw
+        final valid512 = ZoomFileTransferService.buildWriteChunkMessage(
+          Uint8List.fromList(List<int>.generate(512, (i) => i & 0xFF)),
+        );
+        expect(valid512.data.length, equals(608));
+        final corrupted = Uint8List.fromList(valid512.data);
+        corrupted[25] ^= 0x01;
+        expect(
+          () => ZoomFileTransferService.decodeWriteChunkMessage(corrupted),
+          throwsA(
+            isA<ZoomFileTransferException>().having(
+              (e) => e.message,
+              'message',
+              contains('CRC32 mismatch'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'uploads single-chunk and multi-chunk (>512B) files with read-back pass and corrupted read-back failure across direct, 00 00-polled, and 60 00-polled ACK modes',
+      () async {
+        final singlePayload = Uint8List.fromList(
+          List<int>.generate(240, (i) => (i * 17 + 9) & 0xFF),
+        );
+        // 1,350 bytes = 3 chunks (512 + 512 + 326) exercising full 8-bit range
+        final multiPayload = Uint8List.fromList(
+          List<int>.generate(1350, (i) => (i * 41 + 0xA5) & 0xFF),
+        );
+
+        final modes = <({String label, bool polled, bool ack60})>[
+          (label: 'direct 60 03', polled: false, ack60: false),
+          (label: 'MS-60B+ 00 00-polled', polled: true, ack60: false),
+          (label: '60 00-polled', polled: true, ack60: true),
+        ];
+
+        for (final mode in modes) {
+          final transport = MockMidiTransport(initialPorts: [port]);
+          final device = MockZoomFlashDevice(
+            initialFiles: {
+              'OLD_VER.ZD2': Uint8List.fromList([1, 2, 3, 4]),
+            },
+            totalBytes: 100000,
+            usePolledAckMode: mode.polled,
+            useFileTransfer60Ack: mode.ack60,
+            transport: transport,
+          );
+          await transport.connect(port.id);
+
+          final diagLog = AppDiagnosticsLog(mirrorToDebugPrint: false);
+          final suppression = <bool>[];
+          final progressSteps = <(int, int)>[];
+
+          final service = ZoomFileTransferService(
+            transport: transport,
+            packetTimeout: const Duration(milliseconds: 100),
+            pcModeAckTimeout: const Duration(milliseconds: 20),
+            closeAckTimeout: const Duration(milliseconds: 15),
+            diagnosticsLog: diagLog,
+          );
+
+          // 1. Upload single-chunk & multi-chunk files in one write session
+          await service.runWriteSession(
+            (session) async {
+              await session.uploadFile('SINGLE.ZD2', singlePayload);
+              await session.uploadFile(
+                'OLD_VER.ZD2',
+                multiPayload,
+                deleteExistingFirst: true,
+                verifyReadBack: true,
+                onProgress: (sent, total) => progressSteps.add((sent, total)),
+              );
+            },
+            onSuppressLiveDispatch: suppression.add,
+          );
+
+          expect(
+            suppression,
+            equals([true, false]),
+            reason: 'Suppression mismatch in ${mode.label}',
+          );
+          expect(
+            progressSteps,
+            equals([
+              (512, 1350),
+              (1024, 1350),
+              (1350, 1350),
+            ]),
+            reason: 'Chunk progress mismatch in ${mode.label}',
+          );
+          expect(device.readFile('SINGLE.ZD2'), equals(singlePayload));
+          expect(device.readFile('OLD_VER.ZD2'), equals(multiPayload));
+          expect(
+            device.freeBytes,
+            equals(100000 - singlePayload.length - multiPayload.length),
+          );
+          expect(device.isPcModeEnabled, isFalse);
+          expect(device.isParameterEditEnabled, isTrue);
+
+          // Concise ZoomFileTransfer milestones logged without per-chunk hex spam
+          final zftEntries = diagLog.entries
+              .where((e) => e.category == 'ZoomFileTransfer')
+              .toList();
+          expect(
+            zftEntries.any((e) => e.message.contains('write-open("OLD_VER.ZD2")')),
+            isTrue,
+          );
+          expect(
+            zftEntries.any((e) => e.message.contains('verify-pass("OLD_VER.ZD2")')),
+            isTrue,
+          );
+          expect(
+            zftEntries.where((e) => e.message.contains('60 23 40')),
+            isEmpty,
+          );
+
+          // 2. Corrupted read-back failure in this ACK mode
+          device.corruptReadBackFilename = 'BAD_RB.ZD2';
+          await expectLater(
+            () => service.uploadFile(
+              'BAD_RB.ZD2',
+              multiPayload,
+              verifyReadBack: true,
+            ),
+            throwsA(
+              isA<ZoomFileTransferException>().having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains('Read-back verification failed'),
+                  contains('BAD_RB.ZD2'),
+                ),
+              ),
+            ),
+          );
+
+          await transport.dispose();
+        }
+      },
+    );
+
+    test(
+      'deleteFile succeeds, throws on non-zero status when ignoreNotFound is false, and ignores missing files when ignoreNotFound is true',
+      () async {
+        for (final polled in [false, true]) {
+          final transport = MockMidiTransport(initialPorts: [port]);
+          final device = MockZoomFlashDevice(
+            initialFiles: {
+              'REMOVE.ZD2': Uint8List.fromList([10, 20, 30, 40]),
+              'LOCKED.ZD2': Uint8List.fromList([50, 60]),
+            },
+            totalBytes: 50000,
+            usePolledAckMode: polled,
+            transport: transport,
+          );
+          device.failDeleteFilename = 'LOCKED.ZD2';
+          await transport.connect(port.id);
+
+          final service = ZoomFileTransferService(
+            transport: transport,
+            packetTimeout: const Duration(milliseconds: 100),
+            pcModeAckTimeout: const Duration(milliseconds: 20),
+            closeAckTimeout: const Duration(milliseconds: 15),
+          );
+
+          // 1. Delete existing file -> succeeds and reclaims free space
+          await service.deleteFile('REMOVE.ZD2');
+          expect(device.hasFile('REMOVE.ZD2'), isFalse);
+          expect(device.freeBytes, equals(50000 - 2));
+
+          // 2. Delete missing file with ignoreNotFound: false -> throws
+          await expectLater(
+            () => service.deleteFile('MISSING.ZD2', ignoreNotFound: false),
+            throwsA(
+              isA<ZoomFileTransferException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains('Pedal rejected delete'), contains('MISSING.ZD2')),
+              ),
+            ),
+          );
+
+          // 3. Delete missing file with ignoreNotFound: true -> succeeds cleanly
+          await service.deleteFile('MISSING.ZD2', ignoreNotFound: true);
+
+          // 4. Fault-injected failDeleteFilename throws when ignoreNotFound: false
+          await expectLater(
+            () => service.deleteFile('LOCKED.ZD2', ignoreNotFound: false),
+            throwsA(isA<ZoomFileTransferException>()),
+          );
+          expect(device.hasFile('LOCKED.ZD2'), isTrue);
+
+          await transport.dispose();
+        }
+      },
+    );
+
+    test(
+      'MockZoomFlashDevice fault-injection hooks (failWriteChunkIndex, disableFlashStorageQuery, overrideFreeBytes) guarantee handle close and PC-mode cleanup',
+      () async {
+        final transport = MockMidiTransport(initialPorts: [port]);
+        final device = MockZoomFlashDevice(
+          initialFiles: {
+            'FLST_SEQ.ZT2': Uint8List.fromList([1, 2, 3, 4]),
+          },
+          totalBytes: 200000,
+          usePolledAckMode: true,
+          transport: transport,
+        );
+        await transport.connect(port.id);
+        addTearDown(() => transport.dispose());
+
+        expect(transport.hasZoomFileTransferHandler, isTrue);
+
+        final service = ZoomFileTransferService(
+          transport: transport,
+          packetTimeout: const Duration(milliseconds: 100),
+          pcModeAckTimeout: const Duration(milliseconds: 20),
+          closeAckTimeout: const Duration(milliseconds: 15),
+        );
+
+        // 1. overrideFreeBytes & disableFlashStorageQuery hooks
+        device.overrideFreeBytes = 1234;
+        final overridden = await service.queryFlashStorage();
+        expect(overridden, isNotNull);
+        expect(overridden!.freeBytes, equals(1234));
+
+        device.disableFlashStorageQuery = true;
+        expect(await service.queryFlashStorage(), isNull);
+
+        // 2. Mid-upload failWriteChunkIndex closes handle (60 21 40), exits PC Mode,
+        //    and discards uncommitted partial chunks
+        device.failWriteChunkIndex['BROKEN.ZD2'] = 1; // fail on 2nd chunk
+        final payload900 = Uint8List.fromList(
+          List<int>.generate(900, (i) => i & 0xFF),
+        );
+        final suppression = <bool>[];
+        transport.clearSentMessages();
+
+        await expectLater(
+          () => service.uploadFile(
+            'BROKEN.ZD2',
+            payload900,
+            onSuppressLiveDispatch: suppression.add,
+          ),
+          throwsA(
+            isA<ZoomFileTransferException>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('write chunk 1/2'),
+                contains('BROKEN.ZD2'),
+              ),
+            ),
+          ),
+        );
+
+        expect(suppression, equals([true, false]));
+        expect(device.hasFile('BROKEN.ZD2'), isFalse);
+        expect(device.closeHandleCount, greaterThanOrEqualTo(1));
+        expect(device.isPcModeEnabled, isFalse);
+        expect(device.isParameterEditEnabled, isTrue);
+
+        // Verify 60 21 40 00 00 00 00 close handle was transmitted in finally before 0x53 -> 0x50
+        final expectedCloseData =
+            ZoomFileTransferService.buildCloseHandleMessage().data;
+        final sent = transport.sentMessages;
+        expect(
+          sent.any(
+            (m) =>
+                m.data.length == expectedCloseData.length &&
+                m.data[4] == 0x60 &&
+                m.data[5] == 0x21 &&
+                m.data[6] == 0x40,
+          ),
+          isTrue,
+        );
+        expect(
+          sent[sent.length - 2].data,
+          equals(ZoomFileTransferService.buildPcModeDisableMessage().data),
+        );
+        expect(
+          sent.last.data,
+          equals(ZoomFileTransferService.buildParameterEditEnableMessage().data),
+        );
       },
     );
   });

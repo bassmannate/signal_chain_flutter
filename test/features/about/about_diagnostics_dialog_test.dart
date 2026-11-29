@@ -87,6 +87,10 @@ void main() {
             ],
           ),
         });
+        transport.setVirtualZoomFlashStorage(
+          totalBytes: 14797620,
+          freeBytes: 8699430,
+        );
 
         final connection = DeviceConnectionController(
           transport: transport,
@@ -141,6 +145,16 @@ void main() {
         expect(find.textContaining('ZOOM MS-60B+'), findsAtLeastNWidgets(1));
         expect(
           find.text('1 stock, 1 cross-model, 0 custom'),
+          findsOneWidget,
+        );
+        expect(find.text('Flash Storage'), findsOneWidget);
+        expect(
+          find.textContaining('used / 8.30 MB free / 14.11 MB total'),
+          findsOneWidget,
+        );
+        expect(find.text('FLST Round-Trip'), findsOneWidget);
+        expect(
+          find.textContaining('PASS ('),
           findsOneWidget,
         );
         expect(find.text(tempDir.path), findsOneWidget);
@@ -235,6 +249,14 @@ void main() {
         expect(
           copiedClipboardText,
           contains('Storage Root: /data/user/0/app/files'),
+        );
+        expect(
+          copiedClipboardText,
+          contains('Flash Storage: Not queried'),
+        );
+        expect(
+          copiedClipboardText,
+          contains('FLST Round-Trip: Not verified'),
         );
         expect(copiedClipboardText, contains('Connected to simulated pedal'));
         expect(copiedClipboardText, contains('ERR timeout reading custom file'));
