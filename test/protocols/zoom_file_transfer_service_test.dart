@@ -445,6 +445,48 @@ void main() {
     );
 
     test(
+      'queryFlashStorage accepts MS-60B+ direct 60 04 29 00 reply without 60 05 00 poll',
+      () async {
+        final reply = MidiMessage(Uint8List.fromList([
+          0xF0, 0x52, 0x00, 0x6E, 0x60, 0x04, 0x29, 0x00, 0x00, 0x08, 0x00,
+          0x72, 0x58, 0x7A, 0x02, 0x00,
+          0x0C, 0x22, 0x1F, 0x01, 0x00,
+          0x00, 0x00, 0x00, 0x00, 0x00,
+          0xF7,
+        ]));
+        final t = MockMidiTransport(initialPorts: [port]);
+        await t.connect(port.id);
+        addTearDown(() => t.dispose());
+        var pollCount = 0;
+        t.registerResponder(
+          (req) => req.isSysEx && req.data.length >= 6 && req.data[4] == 0x60 && req.data[5] == 0x29,
+          (_) => reply,
+        );
+        t.registerResponder(
+          (req) {
+            final isPoll = req.isSysEx &&
+                req.data.length >= 6 &&
+                req.data[4] == 0x60 &&
+                req.data[5] == 0x05;
+            if (isPoll) pollCount++;
+            return isPoll;
+          },
+          (_) => MidiMessage.sysEx([0x52, 0x00, 0x6E, 0x60, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        );
+        final info = await ZoomFileTransferService(
+          transport: t,
+          packetTimeout: const Duration(milliseconds: 80),
+          pcModeAckTimeout: const Duration(milliseconds: 40),
+          closeAckTimeout: const Duration(milliseconds: 40),
+        ).queryFlashStorage();
+        expect(pollCount, equals(0));
+        expect(info, isNotNull);
+        expect(info!.totalBytes, equals(6204530));
+        expect(info.freeBytes, equals(2609420));
+      },
+    );
+
+    test(
       'queryFlashStorage (60 29) decodes real hardware 60 04 29 reply, supports 60 00 + 60 05 poll, logs raw hex, and handles timeout/error cleanly',
       () async {
         // Real hardware capture from mungewell/zoom-zt2:

@@ -470,11 +470,6 @@ class ZoomReadSession {
     if (ZoomFileTransferService.isImmediateAck(
           reply,
           modelId: _service.modelId,
-        ) ||
-        ZoomFileTransferService.isCommandAck(
-          reply,
-          subCmd: ZoomFileTransferService.subCmdFlashStorage,
-          modelId: _service.modelId,
         )) {
       _ensureActive();
       final pollReq = ZoomFileTransferService.buildPollMessage(
@@ -561,11 +556,6 @@ class ZoomReadSession {
       if (ZoomFileTransferService.isImmediateAck(
             reply,
             modelId: _service.modelId,
-          ) ||
-          ZoomFileTransferService.isCommandAck(
-            reply,
-            subCmd: ZoomFileTransferService.subCmdCheckOpen,
-            modelId: _service.modelId,
           )) {
         _ensureActive();
         final pollReq = ZoomFileTransferService.buildPollMessage(
@@ -640,11 +630,6 @@ class ZoomReadSession {
       if (ZoomFileTransferService.isImmediateAck(
             reply,
             modelId: _service.modelId,
-          ) ||
-          ZoomFileTransferService.isCommandAck(
-            reply,
-            subCmd: ZoomFileTransferService.subCmdCheckOpen,
-            modelId: _service.modelId,
           )) {
         _ensureActive();
         final pollReq = ZoomFileTransferService.buildPollMessage(
@@ -695,11 +680,6 @@ class ZoomReadSession {
 
         if (ZoomFileTransferService.isImmediateAck(
               nextReply,
-              modelId: _service.modelId,
-            ) ||
-            ZoomFileTransferService.isCommandAck(
-              nextReply,
-              subCmd: ZoomFileTransferService.subCmdCheckNext,
               modelId: _service.modelId,
             )) {
           _ensureActive();

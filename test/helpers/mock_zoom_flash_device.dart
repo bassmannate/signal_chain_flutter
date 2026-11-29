@@ -195,14 +195,14 @@ class MockZoomFlashDevice {
 
       case ZoomFileTransferService.subCmdFlashStorage:
         if (disableFlashStorageQuery) {
-          return _deliverOrQueue(
+          return _deliverQueryReply(
             ZoomFileTransferService.buildErrorReplyMessage(
               code: -1,
               modelId: modelId,
             ),
           );
         }
-        return _deliverOrQueue(
+        return _deliverQueryReply(
           ZoomFileTransferService.encodeFlashStorageReplyMessage(
             totalBytes: totalBytes,
             freeBytes: freeBytes,
@@ -219,14 +219,14 @@ class MockZoomFlashDevice {
         _checkMatches = _matchFilenames(pattern);
         _checkCursor = 0;
         if (_checkMatches.isEmpty) {
-          return _deliverOrQueue(
+          return _deliverQueryReply(
             ZoomFileTransferService.buildErrorReplyMessage(
               code: -1,
               modelId: modelId,
             ),
           );
         }
-        return _deliverOrQueue(
+        return _deliverQueryReply(
           ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
             _checkMatches[_checkCursor++],
             subCmd: ZoomFileTransferService.subCmdCheckOpen,
@@ -236,7 +236,7 @@ class MockZoomFlashDevice {
 
       case ZoomFileTransferService.subCmdCheckNext:
         if (_checkCursor >= _checkMatches.length) {
-          return _deliverOrQueue(
+          return _deliverQueryReply(
             ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
               '',
               subCmd: ZoomFileTransferService.subCmdCheckNext,
@@ -244,7 +244,7 @@ class MockZoomFlashDevice {
             ),
           );
         }
-        return _deliverOrQueue(
+        return _deliverQueryReply(
           ZoomFileTransferService.encodeFileCheckEntryReplyMessage(
             _checkMatches[_checkCursor++],
             subCmd: ZoomFileTransferService.subCmdCheckNext,
@@ -553,6 +553,10 @@ class MockZoomFlashDevice {
     final regex = RegExp(regexSrc, caseSensitive: false);
     return sorted.where(regex.hasMatch).toList();
   }
+
+  /// MS-60B+ replies to 60 29/25/26 directly (no 60 05 00 poll).
+  MidiMessage _deliverQueryReply(MidiMessage reply) =>
+      useCommandAck6004Mode ? reply : _deliverOrQueue(reply);
 
   MidiMessage _deliverOrQueue(MidiMessage finalReply, {int? forSubCmd}) {
     if (!usePolledAckMode) {
