@@ -1032,6 +1032,152 @@ void main() {
         );
       },
     );
+
+    test(
+      'reproduces exact real MS-60B+ 22-byte 60 04 <cmd> 00 command-ACK frames for download, upload, and delete',
+      () async {
+        // Exact real MS-60B+ hardware capture frames:
+        final ms60bOpenAck = Uint8List.fromList([
+          0xF0, 0x52, 0x00, 0x6E, 0x60, 0x04, 0x20, 0x00,
+          0x00, 0x04, 0x00, 0x08, 0x04, 0x0B, 0x4A, 0x03,
+          0x00, 0x00, 0x00, 0x00, 0x00, 0xF7,
+        ]);
+        final ms60bReadAck = Uint8List.fromList([
+          0xF0, 0x52, 0x00, 0x6E, 0x60, 0x04, 0x22, 0x00,
+          0x00, 0x04, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0x00, 0x00, 0xF7,
+        ]);
+        expect(ms60bOpenAck.length, equals(22));
+        expect(ms60bReadAck.length, equals(22));
+
+        // 1. decodeChunkResponseMessage MUST explicitly reject data[7] != 0x01
+        //    (e.g., the real 22-byte 60 04 22 00 command ACK) instead of failing CRC32.
+        expect(
+          () => ZoomFileTransferService.decodeChunkResponseMessage(
+            MidiMessage(ms60bReadAck),
+            filename: 'FLST_SEQ.ZT2',
+            chunkIndex: 0,
+          ),
+          throwsA(
+            isA<ZoomFileTransferException>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('Unexpected non-chunk 60 04 frame'),
+                contains('expected 60 04 22 01, got 60 04 22 00'),
+                contains('FLST_SEQ.ZT2'),
+              ),
+            ),
+          ),
+        );
+
+        // 2. End-to-end download, upload (+ verifyReadBack), and delete against
+        //    MockZoomFlashDevice in real MS-60B+ 60 04 <cmd> 00 command-ACK mode.
+        final flstPayload = Uint8List.fromList(
+          List<int>.generate(1100, (i) => (i * 31 + 7) & 0xFF),
+        );
+        final uploadPayload = Uint8List.fromList(
+          List<int>.generate(900, (i) => (i * 53 + 0x91) & 0xFF),
+        );
+
+        final transport = MockMidiTransport(initialPorts: [port]);
+        final device = MockZoomFlashDevice(
+          initialFiles: {'FLST_SEQ.ZT2': flstPayload},
+          totalBytes: 100000,
+          usePolledAckMode: true,
+          useCommandAck6004Mode: true,
+          transport: transport,
+        );
+        await transport.connect(port.id);
+        addTearDown(() => transport.dispose());
+
+        final diagLog = AppDiagnosticsLog(mirrorToDebugPrint: false);
+        final service = ZoomFileTransferService(
+          transport: transport,
+          packetTimeout: const Duration(milliseconds: 100),
+          pcModeAckTimeout: const Duration(milliseconds: 20),
+          closeAckTimeout: const Duration(milliseconds: 20),
+          diagnosticsLog: diagLog,
+        );
+
+        // Download FLST_SEQ.ZT2: 60 20 02 -> 60 04 20 00 -> 60 05 00 -> 60 03 00,
+        // then 60 22 -> 60 04 22 00 -> 60 05 00 -> 60 04 22 01 ...
+        final downloaded = await service.downloadFile('FLST_SEQ.ZT2');
+        expect(downloaded, equals(flstPayload));
+
+        final downloadSubCmds = transport.sentMessages
+            .where((m) => m.data.length >= 6 && m.data[4] == 0x60)
+            .map((m) => m.data[5])
+            .toList();
+        expect(
+          downloadSubCmds,
+          equals([
+            0x20, 0x05, // open + poll
+            0x22, 0x05, // chunk 0 (512B)
+            0x22, 0x05, // chunk 1 (512B)
+            0x22, 0x05, // chunk 2 (76B)
+            0x22, 0x05, // EOF
+            0x21, // close handle
+            0x09, // session finalize
+          ]),
+        );
+
+        // Upload NEW_FX.ZD2 (2 chunks + verifyReadBack):
+        // 60 24 (delete missing -> 60 03 -1 ignored),
+        // 60 20 01 -> 60 04 20 00 -> 60 05 00 -> 60 03 00,
+        // 60 23 (x2) -> 60 04 23 00 -> 60 05 00 -> 60 03 00,
+        // 60 21 -> 60 04 21 00, 60 09, then read-back download.
+        transport.clearSentMessages();
+        await service.uploadFile(
+          'NEW_FX.ZD2',
+          uploadPayload,
+          deleteExistingFirst: true,
+          verifyReadBack: true,
+        );
+        expect(device.readFile('NEW_FX.ZD2'), equals(uploadPayload));
+
+        // Delete existing NEW_FX.ZD2: 60 24 -> 60 04 24 00 ... (NO mandatory 60 05 00 poll!)
+        transport.clearSentMessages();
+        await service.deleteFile('NEW_FX.ZD2');
+        expect(device.hasFile('NEW_FX.ZD2'), isFalse);
+
+        final deleteSubCmds = transport.sentMessages
+            .where((m) => m.data.length >= 6 && m.data[4] == 0x60)
+            .map((m) => m.data[5])
+            .toList();
+        expect(deleteSubCmds, equals([0x24, 0x09]));
+
+        // Delete missing file with ignoreNotFound: false -> throws on 60 03 -1
+        await expectLater(
+          () => service.deleteFile('NEW_FX.ZD2', ignoreNotFound: false),
+          throwsA(isA<ZoomFileTransferException>()),
+        );
+        // Delete missing file with ignoreNotFound: true -> succeeds cleanly
+        await service.deleteFile('NEW_FX.ZD2', ignoreNotFound: true);
+
+        // Verify raw hex was logged for RX open-write(...) and RX delete(...) under ZoomFileTransfer
+        final zftMessages = diagLog.entries
+            .where((e) => e.category == 'ZoomFileTransfer')
+            .map((e) => e.message)
+            .toList();
+        expect(
+          zftMessages.any(
+            (m) =>
+                m.contains('RX open-write("NEW_FX.ZD2") raw:') &&
+                m.contains('60 04 20 00 00 04 00 08 04 0B 4A 03'),
+          ),
+          isTrue,
+        );
+        expect(
+          zftMessages.any(
+            (m) =>
+                m.contains('RX delete("NEW_FX.ZD2") raw:') &&
+                m.contains('60 04 24 00'),
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }
 

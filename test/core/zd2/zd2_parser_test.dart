@@ -11,7 +11,7 @@ Uint8List buildSyntheticZd2({
   String magic = 'ZDLF',
   int headerLength = 120,
   int checksum = 0x12345678,
-  int targetMask = 0x00080000, // MS-60B+
+  int targetMask = 0x00000080, // MS-60B+
   String version = '1.20',
   int groupByte = 0x04,
   int effectId = 0x04000999,
@@ -126,7 +126,7 @@ void main() {
       });
 
       final bytes = buildSyntheticZd2(
-        targetMask: 0x00080000, // MS-60B+
+        targetMask: 0x00000080, // MS-60B+
         version: '1.30',
         groupByte: 0x04,
         effectId: 0x04000999,
@@ -196,7 +196,7 @@ void main() {
       });
 
       final bytes = buildSyntheticZd2(
-        targetMask: 0x00000080, // B1X FOUR
+        targetMask: 0x00000007, // B1X FOUR
         version: '2.00',
         groupByte: 0x03,
         effectId: 0x03800999,
@@ -395,13 +395,13 @@ void main() {
 
         // Generation compatibility validation
         final msPlusFx = Zd2Parser.parse(
-          buildSyntheticZd2(targetMask: 0x00080000, name: 'MS ONLY'),
+          buildSyntheticZd2(targetMask: 0x00000080, name: 'MS ONLY'),
         );
         final fourFx = Zd2Parser.parse(
-          buildSyntheticZd2(targetMask: 0x00000080, name: 'FOUR ONLY'),
+          buildSyntheticZd2(targetMask: 0x00000007, name: 'FOUR ONLY'),
         );
-        final agnosticFx = Zd2Parser.parse(
-          buildSyntheticZd2(targetMask: 0x00000000, name: 'ANY ZOOM'),
+        final unknownFx = Zd2Parser.parse(
+          buildSyntheticZd2(targetMask: 0x00000000, name: 'UNKNOWN'),
         );
 
         expect(msPlusFx.isCompatibleWithGeneration(DeviceGeneration.zoomMsPlus), isTrue);
@@ -414,9 +414,13 @@ void main() {
         expect(fourFx.isCompatibleWithGeneration(DeviceGeneration.zoomFour), isTrue);
         expect(fourFx.isCompatibleWithGeneration(DeviceGeneration.zoomMsPlus), isFalse);
 
-        expect(agnosticFx.isCompatibleWithGeneration(DeviceGeneration.zoomMsPlus), isTrue);
-        expect(agnosticFx.isCompatibleWithGeneration(DeviceGeneration.zoomFour), isTrue);
-        expect(agnosticFx.isCompatibleWithGeneration(DeviceGeneration.line6Pod), isFalse);
+        expect(unknownFx.isCompatibleWithGeneration(DeviceGeneration.zoomMsPlus), isFalse);
+        expect(unknownFx.isCompatibleWithGeneration(DeviceGeneration.zoomFour), isFalse);
+        expect(unknownFx.isCompatibleWithGeneration(DeviceGeneration.line6Pod), isFalse);
+        expect(
+          Zd2Parser.validateGenerationCompatibility(unknownFx, DeviceGeneration.zoomMsPlus),
+          contains('incompatible'),
+        );
 
         // ZoomFlashSafetyPolicy (100 KiB safety floor)
         expect(ZoomFlashSafetyPolicy.minFreeSpaceBytes, equals(100 * 1024));
@@ -442,6 +446,111 @@ void main() {
           ),
           isTrue,
         );
+      },
+    );
+
+    test(
+      'classifies verified ZD2 target bitfields for MS+, Zoom Four, and unknown/conflicting masks',
+      () {
+        // MS+ single and combined targets -> zoomMsPlus, compatible with MS-60B+
+        const msPlusMasks = [
+          0x00000080, // MS-50G+ / MS-60B+ / MS-70CDR+
+          0x00000090, // MS+ with 0x0010
+          0x000000A0, // MS+ with B2 Four (0x0020)
+          0x000000B0, // MS+ with 0x0010 | 0x0020
+          0x00000100, // MS-200D+
+          0x00000200, // MS-80IR+
+          0x00000280, // MS-50G+/60B+/70CDR+ | MS-80IR+
+        ];
+        for (final mask in msPlusMasks) {
+          final parsed = Zd2Parser.parse(
+            buildSyntheticZd2(targetMask: mask, name: 'MS FX'),
+          );
+          expect(
+            parsed.generation,
+            equals(DeviceGeneration.zoomMsPlus),
+            reason: 'targetMask 0x${mask.toRadixString(16)} should be zoomMsPlus',
+          );
+          expect(
+            parsed.isCompatibleWithFamily(DeviceFamily.zoomMs60bPlus),
+            isTrue,
+            reason: 'targetMask 0x${mask.toRadixString(16)} should be compatible with MS-60B+',
+          );
+          expect(
+            Zd2Parser.validateGenerationCompatibility(
+              parsed,
+              DeviceGeneration.zoomMsPlus,
+            ),
+            isNull,
+          );
+          expect(
+            parsed.isCompatibleWithGeneration(DeviceGeneration.zoomFour),
+            isFalse,
+          );
+        }
+
+        // Zoom Four targets -> zoomFour, rejected on MS-60B+
+        const zoomFourMasks = [
+          0x00000001, // G-series (G5n/G3n/B3n/G1 Four/B1 Four/A1 Four)
+          0x00000004,
+          0x00000007,
+          0x0000000F, // All Four / G-series bits including B6/G6/G11 (0x0008)
+        ];
+        for (final mask in zoomFourMasks) {
+          final parsed = Zd2Parser.parse(
+            buildSyntheticZd2(targetMask: mask, name: 'FOUR FX'),
+          );
+          expect(
+            parsed.generation,
+            equals(DeviceGeneration.zoomFour),
+            reason: 'targetMask 0x${mask.toRadixString(16)} should be zoomFour',
+          );
+          expect(
+            parsed.isCompatibleWithGeneration(DeviceGeneration.zoomFour),
+            isTrue,
+          );
+          expect(
+            parsed.isCompatibleWithFamily(DeviceFamily.zoomMs60bPlus),
+            isFalse,
+            reason: 'targetMask 0x${mask.toRadixString(16)} should be rejected on MS-60B+',
+          );
+          expect(
+            Zd2Parser.validateGenerationCompatibility(
+              parsed,
+              DeviceGeneration.zoomMsPlus,
+            ),
+            isNotNull,
+          );
+        }
+
+        // Zero, B2 Four-only, and mixed Four+MS+ -> null generation, rejected on MS-60B+
+        const unsupportedMasks = [
+          0x00000000, // Zero / unspecified
+          0x00000020, // B2 Four-only
+          0x00000081, // Conflicting Zoom Four (0x0001) + MS+ (0x0080)
+        ];
+        for (final mask in unsupportedMasks) {
+          final parsed = Zd2Parser.parse(
+            buildSyntheticZd2(targetMask: mask, name: 'OTHER FX'),
+          );
+          expect(
+            parsed.generation,
+            isNull,
+            reason: 'targetMask 0x${mask.toRadixString(16)} should infer null generation',
+          );
+          expect(
+            parsed.isCompatibleWithFamily(DeviceFamily.zoomMs60bPlus),
+            isFalse,
+            reason: 'targetMask 0x${mask.toRadixString(16)} should be rejected on MS-60B+',
+          );
+          expect(
+            Zd2Parser.validateGenerationCompatibility(
+              parsed,
+              DeviceGeneration.zoomMsPlus,
+            ),
+            isNotNull,
+          );
+        }
       },
     );
   });

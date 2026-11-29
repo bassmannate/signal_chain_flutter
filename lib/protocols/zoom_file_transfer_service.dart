@@ -287,13 +287,15 @@ class ZoomReadSession {
 
       _ensureActive();
 
-      // 2. If the pedal replied with an immediate ACK (60 00 or 00 00), poll
-      //    open result ONCE via F0 52 00 <modelId> 60 05 00 F7. If the pedal
-      //    replied with 60 03 directly, openErr check above already validated it.
-      if (ZoomFileTransferService.isImmediateAck(
-        lastReply,
-        modelId: _service.modelId,
-      )) {
+      // 2. Matching zoomzt2.py: if the immediate reply to 60 20 02 is NOT
+      //    already a 60 03 status reply (e.g., it is 00 00, 60 00, or an
+      //    MS-60B+ 22-byte 60 04 20 00 ... command ACK), poll open result ONCE
+      //    via F0 52 00 <modelId> 60 05 00 F7 and check the resulting 60 03 status.
+      if (ZoomFileTransferService.parseStatusReply(
+            lastReply,
+            modelId: _service.modelId,
+          ) ==
+          null) {
         final openPollReq =
             ZoomFileTransferService.buildPollMessage(modelId: _service.modelId);
         _service._logControl('TX open-poll("$tail")', openPollReq);
@@ -321,8 +323,10 @@ class ZoomReadSession {
       int chunkIndex = 0;
 
       // 3. Chunk read loop (strict 1-to-1 request/reply lockstep):
-      //    a) 60 22 14 2F 60 00 0C 00 04 00 00 00 -> immediate ACK (or direct 60 04 22)
-      //    b) 60 05 00 (when immediate ACK received) -> read 60 04 22 ... data chunk (or EOF / 60 03 error)
+      //    a) 60 22 14 2F 60 00 0C 00 04 00 00 00 -> command ACK (60 04 22 00 ...,
+      //       00 00, or 60 00) OR direct 60 04 22 01 data chunk/EOF
+      //    b) 60 05 00 (whenever reply is NOT a 60 04 22 01 chunk) -> read
+      //       60 04 22 01 ... data chunk (or EOF / 60 03 error)
       while (chunkIndex < _service.maxChunksPerFile) {
         _ensureActive();
 
@@ -348,13 +352,17 @@ class ZoomReadSession {
 
         _ensureActive();
 
-        // b) Pull chunk payload via 60 05 00 when immediate ACK was returned,
-        //    or decode directly when pedal returned 60 04 22 immediately.
+        // b) Only accept direct chunk decoding when data[5] == 0x04 &&
+        //    data[6] == 0x22 && data[7] == 0x01. Otherwise (e.g., MS-60B+
+        //    60 04 22 00 ... command ACK, or 00 00 / 60 00), pull the real
+        //    60 04 22 01 chunk / EOF via 60 05 00.
         final MidiMessage chunkReply;
-        if (ZoomFileTransferService.isImmediateAck(
+        if (ZoomFileTransferService.isReadChunkDataFrame(
           lastReply,
           modelId: _service.modelId,
         )) {
+          chunkReply = lastReply;
+        } else {
           chunkReply = await _service._sendAndAwaitZoomReply(
             ZoomFileTransferService.buildPollMessage(modelId: _service.modelId),
             timeout: _service.packetTimeout,
@@ -373,8 +381,6 @@ class ZoomReadSession {
             _service._logMessage('ERR $msg');
             throw ZoomFileTransferException(msg);
           }
-        } else {
-          chunkReply = lastReply;
         }
 
         final decoded = ZoomFileTransferService.decodeChunkResponseMessage(
@@ -459,11 +465,17 @@ class ZoomReadSession {
       'RX flash-storage(60 29) raw: ${ZoomFileTransferService.formatFullSysExHex(reply)}',
     );
 
-    // If the pedal replies with an immediate 60 00 / 00 00 ACK first, issue one 60 05 00 poll.
+    // If the pedal replies with an immediate 60 00 / 00 00 or 60 04 29 00
+    // command ACK first, issue one 60 05 00 poll.
     if (ZoomFileTransferService.isImmediateAck(
-      reply,
-      modelId: _service.modelId,
-    )) {
+          reply,
+          modelId: _service.modelId,
+        ) ||
+        ZoomFileTransferService.isCommandAck(
+          reply,
+          subCmd: ZoomFileTransferService.subCmdFlashStorage,
+          modelId: _service.modelId,
+        )) {
       _ensureActive();
       final pollReq = ZoomFileTransferService.buildPollMessage(
         modelId: _service.modelId,
@@ -547,9 +559,14 @@ class ZoomReadSession {
       checkAcked = true;
 
       if (ZoomFileTransferService.isImmediateAck(
-        reply,
-        modelId: _service.modelId,
-      )) {
+            reply,
+            modelId: _service.modelId,
+          ) ||
+          ZoomFileTransferService.isCommandAck(
+            reply,
+            subCmd: ZoomFileTransferService.subCmdCheckOpen,
+            modelId: _service.modelId,
+          )) {
         _ensureActive();
         final pollReq = ZoomFileTransferService.buildPollMessage(
           modelId: _service.modelId,
@@ -621,9 +638,14 @@ class ZoomReadSession {
       checkAcked = true;
 
       if (ZoomFileTransferService.isImmediateAck(
-        reply,
-        modelId: _service.modelId,
-      )) {
+            reply,
+            modelId: _service.modelId,
+          ) ||
+          ZoomFileTransferService.isCommandAck(
+            reply,
+            subCmd: ZoomFileTransferService.subCmdCheckOpen,
+            modelId: _service.modelId,
+          )) {
         _ensureActive();
         final pollReq = ZoomFileTransferService.buildPollMessage(
           modelId: _service.modelId,
@@ -672,9 +694,14 @@ class ZoomReadSession {
         );
 
         if (ZoomFileTransferService.isImmediateAck(
-          nextReply,
-          modelId: _service.modelId,
-        )) {
+              nextReply,
+              modelId: _service.modelId,
+            ) ||
+            ZoomFileTransferService.isCommandAck(
+              nextReply,
+              subCmd: ZoomFileTransferService.subCmdCheckNext,
+              modelId: _service.modelId,
+            )) {
           _ensureActive();
           final pollReq = ZoomFileTransferService.buildPollMessage(
             modelId: _service.modelId,
@@ -743,9 +770,12 @@ class ZoomWriteSession extends ZoomReadSession {
   /// Deletes [filename] from onboard flash via `0x60 0x24`:
   /// `F0 52 00 <modelId> 60 24 <ASCII filename> 00 F7`.
   ///
-  /// Handles both direct `60 03` replies and polled `00 00` / `60 00` -> `60 05 00`
-  /// -> `60 03` replies. When the resulting status code is non-zero and
-  /// [ignoreNotFound] is `false`, throws [ZoomFileTransferException].
+  /// Matching `zoomzt2.py`, `60 24` does NOT issue a mandatory `60 05 00` poll
+  /// unless the pedal returns an immediate `00 00` or `60 00` ACK:
+  /// - `60 03 ...`: parses the 5-byte signed status code (`0` = OK; non-zero
+  ///   respects [ignoreNotFound]).
+  /// - `60 04 24 00 ...`: logs raw hex under `ZoomFileTransfer` and treats as
+  ///   acknowledged (unless a non-zero error code byte is present at `data[8]`).
   Future<void> deleteFile(
     String filename, {
     bool ignoreNotFound = false,
@@ -765,28 +795,83 @@ class ZoomWriteSession extends ZoomReadSession {
     );
     _service._logControl('TX delete("$tail")', deleteReq);
 
-    final resolved = await _service._sendAndResolveStatusReply(
+    var reply = await _service._sendAndAwaitZoomReply(
       deleteReq,
-      label: 'delete("$tail")',
       timeout: _service.packetTimeout,
       isCancelled: _isCancelled,
     );
+    _service._logMessage(
+      'RX delete("$tail") raw: ${ZoomFileTransferService.formatFullSysExHex(reply)}',
+    );
 
-    if (resolved.code != 0) {
-      if (ignoreNotFound) {
-        _service._logMessage(
-          'INFO delete("$tail"): ignored non-zero status ${resolved.code}',
-        );
-        return;
+    if (ZoomFileTransferService.isImmediateAck(
+      reply,
+      modelId: _service.modelId,
+    )) {
+      _ensureActive();
+      final pollReq = ZoomFileTransferService.buildPollMessage(
+        modelId: _service.modelId,
+      );
+      _service._logControl('TX delete("$tail")-poll', pollReq);
+      reply = await _service._sendAndAwaitZoomReply(
+        pollReq,
+        timeout: _service.packetTimeout,
+        isCancelled: _isCancelled,
+      );
+      _service._logMessage(
+        'RX delete("$tail")-poll raw: ${ZoomFileTransferService.formatFullSysExHex(reply)}',
+      );
+    }
+
+    final status = ZoomFileTransferService.parseStatusReply(
+      reply,
+      modelId: _service.modelId,
+    );
+    if (status != null) {
+      if (status != 0) {
+        if (ignoreNotFound) {
+          _service._logMessage(
+            'INFO delete("$tail"): ignored non-zero status $status',
+          );
+          return;
+        }
+        final msg =
+            'Pedal rejected delete for "$tail" (status $status). '
+            'Reply: ${ZoomFileTransferService.formatSysExSummary(reply)}';
+        _service._logMessage('ERR $msg');
+        throw ZoomFileTransferException(msg);
       }
+      _service._logMessage('INFO delete("$tail"): status 0 (OK)');
+    } else if (ZoomFileTransferService.isCommandAck(
+      reply,
+      subCmd: ZoomFileTransferService.subCmdDelete,
+      modelId: _service.modelId,
+    )) {
+      final ackErrCode = reply.data.length > 9 ? reply.data[8] : 0;
+      if (ackErrCode != 0) {
+        if (ignoreNotFound) {
+          _service._logMessage(
+            'INFO delete("$tail"): ignored non-zero 60 04 24 ACK code $ackErrCode',
+          );
+          return;
+        }
+        final msg =
+            'Pedal rejected delete for "$tail" (60 04 24 code $ackErrCode). '
+            'Reply: ${ZoomFileTransferService.formatSysExSummary(reply)}';
+        _service._logMessage('ERR $msg');
+        throw ZoomFileTransferException(msg);
+      }
+      _service._logMessage(
+        'INFO delete("$tail"): acknowledged via 60 04 24 00',
+      );
+    } else {
       final msg =
-          'Pedal rejected delete for "$tail" (status ${resolved.code}). '
-          'Reply: ${ZoomFileTransferService.formatSysExSummary(resolved.reply)}';
+          'Unexpected SysEx reply (expected 60 03 status or 60 04 24 00 ACK) '
+          'for delete("$tail"): ${ZoomFileTransferService.formatSysExSummary(reply)}';
       _service._logMessage('ERR $msg');
       throw ZoomFileTransferException(msg);
     }
 
-    _service._logMessage('INFO delete("$tail"): status 0 (OK)');
     if (_service.pacingDelay > Duration.zero && _service.transport.isConnected) {
       await Future<void>.delayed(_service.pacingDelay);
     }
@@ -856,6 +941,7 @@ class ZoomWriteSession extends ZoomReadSession {
         label: 'open-write("$tail")',
         timeout: _service.packetTimeout,
         isCancelled: _isCancelled,
+        logRawHex: true,
       );
       openAcked = true;
 
@@ -1647,6 +1733,47 @@ class ZoomFileTransferService {
         data[6] == 0xF7;
   }
 
+  /// Returns true when [message] is an MS-60B+ style command-ACK frame
+  /// (`F0 52 00 <modelId> 60 04 <cmd> 00 ... F7`, i.e. `data[7] == 0x00`),
+  /// as distinct from a data/result frame (`data[7] == 0x01`).
+  static bool isCommandAck(
+    MidiMessage message, {
+    int? subCmd,
+    int modelId = defaultModelId,
+  }) {
+    final data = message.data;
+    return message.isSysEx &&
+        data.length >= 9 &&
+        data[1] == manufacturerId &&
+        data[2] == 0x00 &&
+        data[3] == (modelId & 0x7F) &&
+        data[4] == cmdFileTransfer &&
+        data[5] == subCmdDataChunk &&
+        (subCmd == null || data[6] == (subCmd & 0x7F)) &&
+        data[7] == 0x00 &&
+        data.last == 0xF7;
+  }
+
+  /// Returns true when [message] is a real `60 04 22 01` read-chunk data or EOF
+  /// frame (`F0 52 00 <modelId> 60 04 22 01 ... F7`), as distinct from a
+  /// `60 04 22 00` command-ACK or `00 00` / `60 00` immediate ACK.
+  static bool isReadChunkDataFrame(
+    MidiMessage message, {
+    int modelId = defaultModelId,
+  }) {
+    final data = message.data;
+    return message.isSysEx &&
+        data.length >= 9 &&
+        data[1] == manufacturerId &&
+        data[2] == 0x00 &&
+        data[3] == (modelId & 0x7F) &&
+        data[4] == cmdFileTransfer &&
+        data[5] == subCmdDataChunk &&
+        data[6] == subCmdReadChunk &&
+        data[7] == 0x01 &&
+        data.last == 0xF7;
+  }
+
   /// Formats all bytes of [message] as space-separated uppercase hex without truncation.
   static String formatFullSysExHex(MidiMessage? message) {
     if (message == null) return '<none>';
@@ -1846,7 +1973,25 @@ class ZoomFileTransferService {
       );
     }
 
-    if (data[5] != subCmdDataChunk || bodyLen < 15) {
+    if (data[5] != subCmdDataChunk) {
+      return (isEof: true, bytes: Uint8List(0));
+    }
+
+    if (data.length < 9 || data[6] != subCmdReadChunk || data[7] != 0x01) {
+      final sub = data.length > 6
+          ? data[6].toRadixString(16).padLeft(2, '0').toUpperCase()
+          : '??';
+      final flag = data.length > 7
+          ? data[7].toRadixString(16).padLeft(2, '0').toUpperCase()
+          : '??';
+      throw ZoomFileTransferException(
+        'Unexpected non-chunk 60 04 frame while reading "$filename" chunk $chunkIndex '
+        '(expected 60 04 22 01, got 60 04 $sub $flag): '
+        '${formatSysExSummary(message)}',
+      );
+    }
+
+    if (bodyLen < 15) {
       return (isEof: true, bytes: Uint8List(0));
     }
 
@@ -2169,17 +2314,23 @@ class ZoomFileTransferService {
     required Duration timeout,
     bool Function()? isCancelled,
     bool logSuccessControl = true,
+    bool logRawHex = false,
   }) async {
     var reply = await _sendAndAwaitZoomReply(
       request,
       timeout: timeout,
       isCancelled: isCancelled,
     );
-    if (logSuccessControl) {
+    if (logRawHex) {
+      _logMessage('RX $label raw: ${formatFullSysExHex(reply)}');
+    } else if (logSuccessControl) {
       _logControl('RX $label', reply);
     }
 
-    if (isImmediateAck(reply, modelId: modelId)) {
+    // Matching zoomzt2.py: if the immediate reply is NOT already a 60 03 status
+    // reply (e.g., 00 00, 60 00, or MS-60B+ 60 04 <cmd> 00 ... command ACK),
+    // poll via 60 05 00 and parse the resulting 60 03 status reply.
+    if (parseStatusReply(reply, modelId: modelId) == null) {
       final pollReq = buildPollMessage(modelId: modelId);
       if (logSuccessControl) {
         _logControl('TX $label-poll', pollReq);
@@ -2189,7 +2340,9 @@ class ZoomFileTransferService {
         timeout: timeout,
         isCancelled: isCancelled,
       );
-      if (logSuccessControl) {
+      if (logRawHex) {
+        _logMessage('RX $label-poll raw: ${formatFullSysExHex(reply)}');
+      } else if (logSuccessControl) {
         _logControl('RX $label-poll', reply);
       }
     }

@@ -61,7 +61,7 @@ class _FailingBackupRepository extends InMemoryFlstBackupRepository {
 }
 
 Uint8List _buildValidZd2({
-  int targetMask = 0x00080000, // MS-60B+ (zoomMsPlus)
+  int targetMask = 0x00000080, // MS-60B+ (zoomMsPlus)
   String version = '1.20',
   int groupByte = 0x04,
   int effectId = 0x04000999,
@@ -527,8 +527,8 @@ void main() {
 
         test('enforces strict generation compatibility (rejects cross-generation and unknown/null generation)', () async {
           final h = await createHarness();
-          final zoomFourZd2 = _buildValidZd2(targetMask: 0x00000080); // B1X FOUR
-          final msPlusZd2 = _buildValidZd2(targetMask: 0x00080000); // MS-60B+
+          final zoomFourZd2 = _buildValidZd2(targetMask: 0x00000007); // B1X FOUR
+          final msPlusZd2 = _buildValidZd2(targetMask: 0x00000080); // MS-60B+
           final unknownGenZd2 = _buildValidZd2(targetMask: 0x00000000);
 
           // Zoom Four .ZD2 on MS-60B+

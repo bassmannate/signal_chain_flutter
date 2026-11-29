@@ -37,7 +37,7 @@ void main() {
         sourceFilename: 'MY_NAM.ZD2',
         groupByte: 0x04,
         rawGroupName: 'PREAMP',
-        targetMask: 0x00080000,
+        targetMask: 0x00000080,
         generationTag: generationTag,
         dspLoad: 22,
         parameters: const [
@@ -83,7 +83,7 @@ void main() {
       expect(restored.sourceFilename, equals('MY_NAM.ZD2'));
       expect(restored.groupByte, equals(0x04));
       expect(restored.rawGroupName, equals('PREAMP'));
-      expect(restored.targetMask, equals(0x00080000));
+      expect(restored.targetMask, equals(0x00000080));
       expect(restored.generation, equals(DeviceGeneration.zoomMsPlus));
       expect(restored.dspLoad, equals(22));
       expect(restored.importedAt, equals(DateTime.utc(2026, 11, 22, 12, 30, 0)));

@@ -199,11 +199,17 @@ class Zd2Parser {
   /// Default ZDLF header length field (`120` = `0x78`), placing section blocks at `8 + 120 = 0x80`.
   static const int defaultHeaderLength = 120;
 
-  /// Zoom Four target mask bits (`G1 FOUR`, `G1X FOUR`, `B1 FOUR`, `B1X FOUR`, `A1/A1X FOUR`).
-  static const int _zoomFourTargetMask = 0x000003F0;
+  /// Verified `.ZD2` Zoom Four / G-series target mask bits
+  /// (`mungewell/zoom-zt2/master/zoomzt2.py`):
+  /// `0x0001` (G5n/G3n/B3n/G1 Four/B1 Four/A1 Four), `0x0002`, `0x0004`,
+  /// `0x0008` (B6/G6/G11).
+  static const int _zoomFourTargetMask = 0x0000000F;
 
-  /// Zoom MS+ target mask bits (`MS-50G+`, `MS-60B+`, `MS-70CDR+`, `MS-200D+`, etc.).
-  static const int _zoomMsPlusTargetMask = 0x00FE0000;
+  /// Verified `.ZD2` MS+ target mask bits
+  /// (`mungewell/zoom-zt2/master/zoomzt2.py`):
+  /// `0x0080` (MS-50G+/MS-60B+/MS-70CDR+), `0x0100` (MS-200D+),
+  /// `0x0200` (MS-80IR+).
+  static const int _zoomMsPlusTargetMask = 0x00000380;
 
   /// System/non-knob PRME parameter names that must be excluded so knob indices
   /// align directly with EDTB parameter slots (`paramNumber = paramIndex + 2`).
@@ -229,9 +235,8 @@ class Zd2Parser {
   /// Returns true when [effect] can be installed/used on [targetGeneration].
   ///
   /// Only Zoom `0x6E` hardware generations (`zoomMsPlus` and `zoomFour`) support
-  /// `.ZD2` effects. Generation-agnostic `.ZD2` files (`effect.generation == null`)
-  /// are accepted on both `zoomMsPlus` and `zoomFour`, whereas generation-tagged
-  /// files must match [targetGeneration].
+  /// `.ZD2` effects. Effects with an unknown, unsupported, or conflicting
+  /// `targetMask` (`effect.generation == null`) are rejected.
   static bool isCompatibleWithGeneration(
     ParsedZd2Effect effect,
     DeviceGeneration targetGeneration,
@@ -239,9 +244,6 @@ class Zd2Parser {
     if (targetGeneration != DeviceGeneration.zoomMsPlus &&
         targetGeneration != DeviceGeneration.zoomFour) {
       return false;
-    }
-    if (effect.generation == null) {
-      return true;
     }
     return effect.generation == targetGeneration;
   }
@@ -258,6 +260,13 @@ class Zd2Parser {
     if (targetGeneration != DeviceGeneration.zoomMsPlus &&
         targetGeneration != DeviceGeneration.zoomFour) {
       return 'Target hardware generation (${targetGeneration.displayName}) does not support Zoom .ZD2 effects.';
+    }
+    if (effect.generation == null) {
+      final hexMask =
+          '0x${effect.targetMask.toRadixString(16).toUpperCase().padLeft(8, '0')}';
+      return 'Effect "${effect.name}" (${effect.effectId}) has an unknown or '
+          'unsupported target mask ($hexMask) and is incompatible with '
+          '${targetGeneration.displayName}.';
     }
     return 'Effect "${effect.name}" (${effect.effectId}) targets '
         '${effect.generation!.displayName} and is incompatible with '
@@ -480,7 +489,7 @@ class Zd2Parser {
       }
     }
 
-    final generation = _inferGeneration(targetMask, intEffectId);
+    final generation = _inferGeneration(targetMask);
     final crcValidation = validateChecksum(bytes, sectionsEndOffset: cursor);
 
     return ParsedZd2Effect(
@@ -535,21 +544,15 @@ class Zd2Parser {
     return true;
   }
 
-  static DeviceGeneration? _inferGeneration(int targetMask, int effectId) {
-    final isMsPlus = (targetMask & _zoomMsPlusTargetMask) != 0;
-    final isZoomFour = (targetMask & _zoomFourTargetMask) != 0;
+  static DeviceGeneration? _inferGeneration(int targetMask) {
+    final hasMsPlus = (targetMask & _zoomMsPlusTargetMask) != 0;
+    final hasFour = (targetMask & _zoomFourTargetMask) != 0;
 
-    if (isMsPlus && !isZoomFour) {
+    if (hasMsPlus && !hasFour) {
       return DeviceGeneration.zoomMsPlus;
     }
-    if (isZoomFour && !isMsPlus) {
+    if (hasFour && !hasMsPlus) {
       return DeviceGeneration.zoomFour;
-    }
-
-    // Secondary heuristic when targetMask is 0: ZDL7 Zoom Four bass/guitar effects
-    // often set bit 0x00800000 or 0x00090000, while generic custom files stay agnostic.
-    if (targetMask == 0) {
-      return null;
     }
     return null;
   }

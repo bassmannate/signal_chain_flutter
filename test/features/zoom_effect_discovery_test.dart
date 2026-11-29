@@ -21,7 +21,7 @@ Uint8List _buildCustomZd2({
   int effectId = 0x04000999,
   String name = 'MY NAM',
   String version = '1.20',
-  int targetMask = 0x00080000, // MS-60B+
+  int targetMask = 0x00000080, // MS-60B+
 }) {
   final prme = json.encode({
     'Parameters': [

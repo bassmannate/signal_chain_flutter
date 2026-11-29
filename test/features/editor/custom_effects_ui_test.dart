@@ -32,7 +32,7 @@ import '../../helpers/mock_zoom_flash_device.dart';
 Uint8List _makeZd2Bytes({
   required int effectId,
   required String name,
-  int targetMask = 0x00080000,
+  int targetMask = 0x00000080,
   String version = '1.00',
   String description = 'Custom effect description',
 }) {

@@ -404,7 +404,7 @@ void main() {
         );
 
         final customZd2 = buildSyntheticZd2(
-          targetMask: 0x00080000, // MS-60B+
+          targetMask: 0x00000080, // MS-60B+
           version: '1.30',
           groupByte: 0x04,
           effectId: 0x04000999,

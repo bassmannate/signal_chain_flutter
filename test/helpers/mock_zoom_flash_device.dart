@@ -30,6 +30,12 @@ class MockZoomFlashDevice {
   /// (`true`) instead of `F0 52 00 <modelId> 00 00 F7` (`false`).
   bool useFileTransfer60Ack;
 
+  /// When `true` (with [usePolledAckMode] `== true`), reproduces real Zoom
+  /// MS-60B+ 22-byte command-ACK frames (`60 04 <cmd> 00 ...`, `data[7] == 0x00`)
+  /// for `60 20` (open), `60 22` (read chunk), `60 23` (write chunk), and
+  /// direct `60 04 24 00 ...` / `60 03 ...` replies for `60 24` (delete).
+  bool useCommandAck6004Mode;
+
   /// Whether `60 09` (`subCmdCloseFinalize`) emits an immediate ACK frame.
   /// Real MS-60B+ hardware is typically silent (`false`).
   bool ackCloseFinalize;
@@ -91,6 +97,7 @@ class MockZoomFlashDevice {
     this.chunkSize = ZoomFileTransferService.defaultChunkSize,
     this.usePolledAckMode = true,
     this.useFileTransfer60Ack = false,
+    this.useCommandAck6004Mode = false,
     this.ackCloseFinalize = false,
     MockMidiTransport? transport,
   }) {
@@ -267,6 +274,7 @@ class MockZoomFlashDevice {
               code: -1,
               modelId: modelId,
             ),
+            forSubCmd: ZoomFileTransferService.subCmdReadChunk,
           );
         }
         if (_openReadOffset >= fileBytes.length) {
@@ -275,6 +283,7 @@ class MockZoomFlashDevice {
               Uint8List(0),
               modelId: modelId,
             ),
+            forSubCmd: ZoomFileTransferService.subCmdReadChunk,
           );
         }
         final end = (_openReadOffset + chunkSize).clamp(0, fileBytes.length);
@@ -285,6 +294,7 @@ class MockZoomFlashDevice {
             chunk,
             modelId: modelId,
           ),
+          forSubCmd: ZoomFileTransferService.subCmdReadChunk,
         );
 
       case ZoomFileTransferService.subCmdWriteChunk:
@@ -305,6 +315,9 @@ class MockZoomFlashDevice {
           );
         }
         _clearOpenHandles();
+        if (useCommandAck6004Mode) {
+          return _buildCommandAck6004(ZoomFileTransferService.subCmdCloseHandle);
+        }
         return _deliverOrQueue(
           ZoomFileTransferService.buildStatusReplyMessage(
             code: 0,
@@ -374,6 +387,7 @@ class MockZoomFlashDevice {
             code: -1,
             modelId: modelId,
           ),
+          forSubCmd: ZoomFileTransferService.subCmdOpen,
         );
       }
       downloadedFiles.add(name);
@@ -390,6 +404,7 @@ class MockZoomFlashDevice {
           code: 0,
           modelId: modelId,
         ),
+        forSubCmd: ZoomFileTransferService.subCmdOpen,
       );
     }
 
@@ -403,6 +418,7 @@ class MockZoomFlashDevice {
           code: 0,
           modelId: modelId,
         ),
+        forSubCmd: ZoomFileTransferService.subCmdOpen,
       );
     }
 
@@ -411,6 +427,7 @@ class MockZoomFlashDevice {
         code: -1,
         modelId: modelId,
       ),
+      forSubCmd: ZoomFileTransferService.subCmdOpen,
     );
   }
 
@@ -423,6 +440,7 @@ class MockZoomFlashDevice {
           code: -1,
           modelId: modelId,
         ),
+        forSubCmd: ZoomFileTransferService.subCmdWriteChunk,
       );
     }
 
@@ -435,6 +453,7 @@ class MockZoomFlashDevice {
           code: -1,
           modelId: modelId,
         ),
+        forSubCmd: ZoomFileTransferService.subCmdWriteChunk,
       );
     }
 
@@ -450,6 +469,7 @@ class MockZoomFlashDevice {
           code: 0,
           modelId: modelId,
         ),
+        forSubCmd: ZoomFileTransferService.subCmdWriteChunk,
       );
     } on ZoomFileTransferException {
       _openWriteFailed = true;
@@ -458,6 +478,7 @@ class MockZoomFlashDevice {
           code: -3,
           modelId: modelId,
         ),
+        forSubCmd: ZoomFileTransferService.subCmdWriteChunk,
       );
     }
   }
@@ -465,46 +486,46 @@ class MockZoomFlashDevice {
   MidiMessage _handleDelete(Uint8List data) {
     // Expected: F0 52 00 <modelId> 60 24 <ASCII filename> 00 F7
     if (data.length <= 7 || data[data.length - 2] != 0x00) {
-      return _deliverOrQueue(
-        ZoomFileTransferService.buildErrorReplyMessage(
-          code: -1,
-          modelId: modelId,
-        ),
+      final err = ZoomFileTransferService.buildErrorReplyMessage(
+        code: -1,
+        modelId: modelId,
       );
+      return useCommandAck6004Mode ? err : _deliverOrQueue(err);
     }
     final name = ZoomFileTransferService.decodeOpenFilename(
       data.sublist(6, data.length - 1),
     ).toUpperCase();
     if (name.isEmpty) {
-      return _deliverOrQueue(
-        ZoomFileTransferService.buildErrorReplyMessage(
-          code: -1,
-          modelId: modelId,
-        ),
+      final err = ZoomFileTransferService.buildErrorReplyMessage(
+        code: -1,
+        modelId: modelId,
       );
+      return useCommandAck6004Mode ? err : _deliverOrQueue(err);
     }
 
     if (failDeleteFilename != null &&
         _normalizeName(failDeleteFilename!) == name) {
-      return _deliverOrQueue(
-        ZoomFileTransferService.buildErrorReplyMessage(
-          code: -1,
-          modelId: modelId,
-        ),
+      final err = ZoomFileTransferService.buildErrorReplyMessage(
+        code: -1,
+        modelId: modelId,
       );
+      return useCommandAck6004Mode ? err : _deliverOrQueue(err);
     }
 
     if (!_files.containsKey(name)) {
-      return _deliverOrQueue(
-        ZoomFileTransferService.buildErrorReplyMessage(
-          code: -1,
-          modelId: modelId,
-        ),
+      final err = ZoomFileTransferService.buildErrorReplyMessage(
+        code: -1,
+        modelId: modelId,
       );
+      return useCommandAck6004Mode ? err : _deliverOrQueue(err);
     }
 
     _files.remove(name);
     deletedFiles.add(name);
+    if (useCommandAck6004Mode) {
+      // On MS-60B+, 60 24 replies directly with a 60 04 24 00 ... ACK (no 60 05 00 poll).
+      return _buildCommandAck6004(ZoomFileTransferService.subCmdDelete);
+    }
     return _deliverOrQueue(
       ZoomFileTransferService.buildStatusReplyMessage(
         code: 0,
@@ -533,12 +554,49 @@ class MockZoomFlashDevice {
     return sorted.where(regex.hasMatch).toList();
   }
 
-  MidiMessage _deliverOrQueue(MidiMessage finalReply) {
+  MidiMessage _deliverOrQueue(MidiMessage finalReply, {int? forSubCmd}) {
     if (!usePolledAckMode) {
       return finalReply;
     }
     _pendingPollReply = finalReply;
+    if (useCommandAck6004Mode && forSubCmd != null) {
+      return _buildCommandAck6004(forSubCmd);
+    }
     return _buildImmediateAck();
+  }
+
+  /// Builds a 22-byte MS-60B+ style `60 04 <subCmd> 00 ...` command-ACK frame
+  /// matching real hardware captures:
+  /// - `0x20` (open): `F0 52 00 <id> 60 04 20 00 00 04 00 08 04 0B 4A 03 00 00 00 00 00 F7`
+  /// - `0x22` (read): `F0 52 00 <id> 60 04 22 00 00 04 00 00 04 00 00 00 00 00 00 00 00 F7`
+  /// - `0x23` (write) / `0x24` (delete) / `0x21` (close): `60 04 <cmd> 00 00 ... F7`
+  MidiMessage _buildCommandAck6004(int subCmd) {
+    final List<int> body;
+    if (subCmd == ZoomFileTransferService.subCmdOpen) {
+      body = const [
+        0x00, 0x00, 0x04, 0x00, 0x08, 0x04, 0x0B, 0x4A, 0x03,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+      ];
+    } else if (subCmd == ZoomFileTransferService.subCmdReadChunk) {
+      body = const [
+        0x00, 0x00, 0x04, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+      ];
+    } else {
+      body = const [
+        0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+      ];
+    }
+    return MidiMessage.sysEx([
+      ZoomFileTransferService.manufacturerId,
+      0x00,
+      modelId & 0x7F,
+      ZoomFileTransferService.cmdFileTransfer,
+      ZoomFileTransferService.subCmdDataChunk,
+      subCmd & 0x7F,
+      ...body,
+    ]);
   }
 
   MidiMessage _buildImmediateAck() {
