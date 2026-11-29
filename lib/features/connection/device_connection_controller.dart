@@ -21,6 +21,7 @@ import '../../protocols/line6_bass_pod_pro_protocol.dart';
 import '../../protocols/sysex_codec.dart';
 import '../../protocols/zoom_file_transfer_service.dart';
 import '../../protocols/zoom_ms_plus_protocol.dart';
+import '../../protocols/zoom_onboard_effect_manager.dart';
 
 /// Callback signature for dispatching unsolicited incoming hardware updates.
 typedef HardwareUpdateHandler = void Function({
@@ -59,6 +60,7 @@ class DeviceConnectionController extends ChangeNotifier {
   dynamic _editor;
   CustomEffectRepository? _customEffectRepository;
   FlstBackupRepository? _flstBackupRepository;
+  ZoomOnboardEffectManager? _onboardEffectManager;
   StreamSubscription<MidiMessage>? _transportSubscription;
   Timer? _hotPlugTimer;
   bool _isHotPlugChecking = false;
@@ -85,6 +87,10 @@ class DeviceConnectionController extends ChangeNotifier {
   bool _isScanningEffects = false;
   String? _effectScanStatusMessage;
   String? _effectScanError;
+  bool _isManagingOnboardEffects = false;
+  String? _onboardEffectOperationStatus;
+  double? _onboardEffectOperationProgress;
+  String? _onboardEffectOperationError;
   bool _suppressIncomingHardwareEvents = false;
   int _discoverySessionToken = 0;
 
@@ -125,6 +131,7 @@ class DeviceConnectionController extends ChangeNotifier {
     this.effectDiscoveryTimeoutOverride,
     CustomEffectRepository? customEffectRepository,
     FlstBackupRepository? flstBackupRepository,
+    ZoomOnboardEffectManager? onboardEffectManager,
     AppDiagnosticsLog? diagnosticsLog,
     bool? isTest,
   })  : diagnosticsLog = diagnosticsLog ?? AppDiagnosticsLog.instance,
@@ -135,6 +142,7 @@ class DeviceConnectionController extends ChangeNotifier {
         _activeProtocol = _resolveProtocolForFamily(defaultFamily) {
     _customEffectRepository = customEffectRepository;
     _flstBackupRepository = flstBackupRepository;
+    _onboardEffectManager = onboardEffectManager;
     _transportSubscription = transport.onMessageReceived.listen(_handleIncomingHardwareEvent);
     if (enableHotPlugPolling && !_isTest) {
       _startHotPlugPolling();
@@ -176,6 +184,14 @@ class DeviceConnectionController extends ChangeNotifier {
   /// Binds a [FlstBackupRepository] for immutable `FLST_SEQ.ZT2` snapshots.
   void setFlstBackupRepository(FlstBackupRepository? repository) {
     _flstBackupRepository = repository;
+  }
+
+  /// Currently bound [ZoomOnboardEffectManager], or `null` to resolve lazily.
+  ZoomOnboardEffectManager? get onboardEffectManager => _onboardEffectManager;
+
+  /// Binds a [ZoomOnboardEffectManager] for transactional onboard `.ZD2` / `FLST_SEQ.ZT2` operations.
+  void setOnboardEffectManager(ZoomOnboardEffectManager? manager) {
+    _onboardEffectManager = manager;
   }
 
   /// True while an exclusive MIDI transfer (`scanInstalledEffects`, `0x60` session,
@@ -447,6 +463,19 @@ class DeviceConnectionController extends ChangeNotifier {
   /// Non-fatal warning/error message from the most recent effect discovery scan.
   String? get effectScanError => _effectScanError;
 
+  /// True while an onboard `.ZD2` install, remove, or `FLST_SEQ.ZT2` restore
+  /// transaction is actively executing.
+  bool get isManagingOnboardEffects => _isManagingOnboardEffects;
+
+  /// Human-readable status message for the active onboard effect operation.
+  String? get onboardEffectOperationStatus => _onboardEffectOperationStatus;
+
+  /// Normalized progress (`0.0..1.0`) for the active onboard effect operation.
+  double? get onboardEffectOperationProgress => _onboardEffectOperationProgress;
+
+  /// Error message from the most recent failed onboard effect operation, or `null`.
+  String? get onboardEffectOperationError => _onboardEffectOperationError;
+
   /// Engages or exits the hardware tuner and dispatches protocol MIDI commands.
   Future<void> setTunerActive(bool enabled) async {
     if (_isTunerActive == enabled) return;
@@ -560,6 +589,10 @@ class DeviceConnectionController extends ChangeNotifier {
     _isScanningEffects = false;
     _effectScanStatusMessage = null;
     _effectScanError = null;
+    _isManagingOnboardEffects = false;
+    _onboardEffectOperationStatus = null;
+    _onboardEffectOperationProgress = null;
+    _onboardEffectOperationError = null;
     EffectCatalogRegistry.clearInstalledCrossModelEffects();
     if (notify) {
       notifyListeners();
@@ -1018,6 +1051,336 @@ class DeviceConnectionController extends ChangeNotifier {
     _discoveredCustomIds = Set<String>.unmodifiable(customIds);
     EffectCatalogRegistry.clearInstalledCrossModelEffects();
     EffectCatalogRegistry.setInstalledCrossModelEffects(family, crossModelIds);
+  }
+
+  ZoomOnboardEffectManager _resolveOnboardEffectManager() {
+    if (_onboardEffectManager != null) {
+      return _onboardEffectManager!;
+    }
+    final service = ZoomFileTransferService(
+      transport: transport,
+      modelId: ZoomMsPlusProtocol.familyIdByte,
+      packetTimeout: effectDiscoveryPacketTimeout,
+      pcModeAckTimeout: _isTest
+          ? const Duration(milliseconds: 15)
+          : const Duration(milliseconds: 250),
+      closeAckTimeout: _isTest
+          ? const Duration(milliseconds: 15)
+          : const Duration(milliseconds: 200),
+      pacingDelay: pacingDelay,
+      diagnosticsLog: diagnosticsLog,
+    );
+    return ZoomOnboardEffectManager(
+      fileTransferService: service,
+      backupRepository: _flstBackupRepository ?? InMemoryFlstBackupRepository(),
+      diagnosticsLog: diagnosticsLog,
+    );
+  }
+
+  int _acquireOnboardEffectLockOrThrow(String operationLabel) {
+    if (!transport.isConnected) {
+      final msg = 'Cannot $operationLabel while disconnected from hardware.';
+      _onboardEffectOperationError = msg;
+      notifyListeners();
+      throw ZoomEffectSafetyException(
+        code: ZoomEffectSafetyErrorCode.notConnected,
+        message: msg,
+      );
+    }
+    if (!_activeFamily.isZoom6E) {
+      final msg =
+          'Cannot $operationLabel: onboard effect management is only supported on Zoom MS+ and Zoom Four pedals.';
+      _onboardEffectOperationError = msg;
+      notifyListeners();
+      throw ZoomEffectSafetyException(
+        code: ZoomEffectSafetyErrorCode.unsupportedDevice,
+        message: msg,
+      );
+    }
+    final lockToken = _tryAcquireMidiTransferLock(operationLabel);
+    if (lockToken == null) {
+      final msg =
+          'Cannot $operationLabel while MIDI transfer is active ($_activeMidiTransferReason).';
+      _onboardEffectOperationError = msg;
+      diagnosticsLog.warn(ZoomFileTransferService.logCategory, msg);
+      notifyListeners();
+      throw ZoomEffectSafetyException(
+        code: ZoomEffectSafetyErrorCode.deviceBusy,
+        message: msg,
+      );
+    }
+    return lockToken;
+  }
+
+  void _applyUpdatedFlstInventory(
+    FlstParseResult flst,
+    ZoomFlashStorageInfo? flashInfo, {
+    required DeviceFamily family,
+    bool forceCatalogNotify = false,
+  }) {
+    final stockIds = <String>{};
+    final crossModelIds = <String>{};
+    final customIds = <String>{};
+
+    for (final entry in flst.installedEntries) {
+      final normId = CustomEffectEntry.normalizeEffectId(entry.effectId);
+      if (EffectCatalogRegistry.isStockEffect(family, normId)) {
+        stockIds.add(normId);
+      } else if (EffectCatalogRegistry.lookupCrossModelSibling(family, normId) !=
+          null) {
+        crossModelIds.add(normId);
+      } else {
+        customIds.add(normId);
+      }
+    }
+
+    _installedEffectIds = Set<String>.unmodifiable(flst.installedEffectIds);
+    _installedFlstEntries =
+        List<FlstEffectEntry>.unmodifiable(flst.installedEntries);
+    _discoveredStockIds = Set<String>.unmodifiable(stockIds);
+    _discoveredCrossModelIds = Set<String>.unmodifiable(crossModelIds);
+    _discoveredCustomIds = Set<String>.unmodifiable(customIds);
+    if (flashInfo != null) {
+      _flashStorageInfo = flashInfo;
+    }
+
+    final revisionBefore = EffectCatalogRegistry.catalogRevision.value;
+    EffectCatalogRegistry.setInstalledCrossModelEffects(family, crossModelIds);
+    if (forceCatalogNotify &&
+        EffectCatalogRegistry.catalogRevision.value == revisionBefore) {
+      EffectCatalogRegistry.catalogRevision.value = revisionBefore + 1;
+    }
+
+    if (_editor != null) {
+      try {
+        _editor.refreshEffectDefinitionsFromCatalog();
+      } catch (_) {}
+    }
+  }
+
+  /// Transactionally installs (or overwrites) a `.ZD2` effect binary onto the
+  /// connected Zoom pedal under the exclusive MIDI transfer lock.
+  Future<ZoomEffectInstallResult> installEffectOnPedal({
+    required String filename,
+    required Uint8List zd2Bytes,
+    bool allowOverwrite = false,
+  }) async {
+    final lockToken = _acquireOnboardEffectLockOrThrow('install effect');
+    final family = _activeFamily;
+    final sessionToken = ++_discoverySessionToken;
+
+    _isManagingOnboardEffects = true;
+    _onboardEffectOperationStatus = 'Preparing to install $filename...';
+    _onboardEffectOperationProgress = 0.0;
+    _onboardEffectOperationError = null;
+    notifyListeners();
+
+    try {
+      final manager = _resolveOnboardEffectManager();
+      final result = await manager.installEffect(
+        filename: filename,
+        zd2Bytes: zd2Bytes,
+        activeFamily: family,
+        allowOverwrite: allowOverwrite,
+        onProgress: (progress) {
+          if (_isDisposed) return;
+          _onboardEffectOperationStatus = progress.message;
+          _onboardEffectOperationProgress = progress.fraction;
+          notifyListeners();
+        },
+        onSuppressLiveDispatch: (suppressed) {
+          _suppressIncomingHardwareEvents = suppressed;
+        },
+        isCancelled: () =>
+            _isDisposed ||
+            sessionToken != _discoverySessionToken ||
+            !transport.isConnected,
+      );
+
+      bool customRegistered = false;
+      final normId = CustomEffectEntry.normalizeEffectId(
+        result.parsedEffect.effectId,
+      );
+      final isCustomEffect =
+          !EffectCatalogRegistry.isStockEffect(family, normId) &&
+              EffectCatalogRegistry.lookupCrossModelSibling(family, normId) ==
+                  null;
+      if (isCustomEffect) {
+        final customEntry = CustomEffectEntry.fromParsedZd2(result.parsedEffect);
+        final repo = customEffectRepository;
+        if (repo != null) {
+          await repo.upsert(customEntry, rawBytes: zd2Bytes);
+        }
+        EffectCatalogRegistry.registerCustomEffect(
+          customEntry.toEffectDefinition(family),
+          generation: customEntry.generation,
+          notify: false,
+        );
+        customRegistered = true;
+      }
+
+      _applyUpdatedFlstInventory(
+        result.flstParseResult,
+        result.flashStorageInfo,
+        family: family,
+        forceCatalogNotify: customRegistered,
+      );
+
+      _isManagingOnboardEffects = false;
+      _onboardEffectOperationStatus = null;
+      _onboardEffectOperationProgress = null;
+      _onboardEffectOperationError = null;
+      _releaseMidiTransferLock(lockToken);
+      notifyListeners();
+      return result;
+    } catch (e) {
+      _isManagingOnboardEffects = false;
+      _onboardEffectOperationStatus = null;
+      _onboardEffectOperationProgress = null;
+      _onboardEffectOperationError = e is ZoomEffectSafetyException
+          ? e.message
+          : e is ZoomFileTransferException
+              ? e.message
+              : e.toString();
+      _releaseMidiTransferLock(lockToken);
+      notifyListeners();
+      rethrow;
+    } finally {
+      _releaseMidiTransferLock(lockToken);
+    }
+  }
+
+  /// Transactionally removes an onboard effect from `FLST_SEQ.ZT2` and deletes
+  /// its `.ZD2` binary from the connected Zoom pedal under the exclusive MIDI
+  /// transfer lock.
+  Future<ZoomEffectRemoveResult> removeEffectFromPedal({
+    required int intEffectId,
+    bool allowMissingFileCleanup = false,
+  }) async {
+    final lockToken = _acquireOnboardEffectLockOrThrow('remove effect');
+    final family = _activeFamily;
+    final sessionToken = ++_discoverySessionToken;
+
+    _isManagingOnboardEffects = true;
+    _onboardEffectOperationStatus = 'Preparing to remove effect...';
+    _onboardEffectOperationProgress = 0.0;
+    _onboardEffectOperationError = null;
+    notifyListeners();
+
+    try {
+      final manager = _resolveOnboardEffectManager();
+      final result = await manager.removeEffect(
+        intEffectId: intEffectId,
+        activeFamily: family,
+        allowMissingFileCleanup: allowMissingFileCleanup,
+        onProgress: (progress) {
+          if (_isDisposed) return;
+          _onboardEffectOperationStatus = progress.message;
+          _onboardEffectOperationProgress = progress.fraction;
+          notifyListeners();
+        },
+        onSuppressLiveDispatch: (suppressed) {
+          _suppressIncomingHardwareEvents = suppressed;
+        },
+        isCancelled: () =>
+            _isDisposed ||
+            sessionToken != _discoverySessionToken ||
+            !transport.isConnected,
+      );
+
+      _applyUpdatedFlstInventory(
+        result.flstParseResult,
+        result.flashStorageInfo,
+        family: family,
+      );
+
+      _isManagingOnboardEffects = false;
+      _onboardEffectOperationStatus = null;
+      _onboardEffectOperationProgress = null;
+      _onboardEffectOperationError = null;
+      _releaseMidiTransferLock(lockToken);
+      notifyListeners();
+      return result;
+    } catch (e) {
+      _isManagingOnboardEffects = false;
+      _onboardEffectOperationStatus = null;
+      _onboardEffectOperationProgress = null;
+      _onboardEffectOperationError = e is ZoomEffectSafetyException
+          ? e.message
+          : e is ZoomFileTransferException
+              ? e.message
+              : e.toString();
+      _releaseMidiTransferLock(lockToken);
+      notifyListeners();
+      rethrow;
+    } finally {
+      _releaseMidiTransferLock(lockToken);
+    }
+  }
+
+  /// Transactionally restores a validated `FLST_SEQ.ZT2` backup onto the
+  /// connected Zoom pedal under the exclusive MIDI transfer lock.
+  Future<ZoomFlstRestoreResult> restoreFlstBackup({
+    required Uint8List backupFlstBytes,
+  }) async {
+    final lockToken = _acquireOnboardEffectLockOrThrow('restore FLST backup');
+    final family = _activeFamily;
+    final sessionToken = ++_discoverySessionToken;
+
+    _isManagingOnboardEffects = true;
+    _onboardEffectOperationStatus = 'Preparing to restore FLST_SEQ.ZT2...';
+    _onboardEffectOperationProgress = 0.0;
+    _onboardEffectOperationError = null;
+    notifyListeners();
+
+    try {
+      final manager = _resolveOnboardEffectManager();
+      final result = await manager.restoreFlstBackup(
+        backupFlstBytes: backupFlstBytes,
+        activeFamily: family,
+        onProgress: (progress) {
+          if (_isDisposed) return;
+          _onboardEffectOperationStatus = progress.message;
+          _onboardEffectOperationProgress = progress.fraction;
+          notifyListeners();
+        },
+        onSuppressLiveDispatch: (suppressed) {
+          _suppressIncomingHardwareEvents = suppressed;
+        },
+        isCancelled: () =>
+            _isDisposed ||
+            sessionToken != _discoverySessionToken ||
+            !transport.isConnected,
+      );
+
+      _applyUpdatedFlstInventory(
+        result.flstParseResult,
+        result.flashStorageInfo,
+        family: family,
+      );
+
+      _isManagingOnboardEffects = false;
+      _onboardEffectOperationStatus = null;
+      _onboardEffectOperationProgress = null;
+      _onboardEffectOperationError = null;
+      _releaseMidiTransferLock(lockToken);
+      notifyListeners();
+      return result;
+    } catch (e) {
+      _isManagingOnboardEffects = false;
+      _onboardEffectOperationStatus = null;
+      _onboardEffectOperationProgress = null;
+      _onboardEffectOperationError = e is ZoomEffectSafetyException
+          ? e.message
+          : e is ZoomFileTransferException
+              ? e.message
+              : e.toString();
+      _releaseMidiTransferLock(lockToken);
+      notifyListeners();
+      rethrow;
+    } finally {
+      _releaseMidiTransferLock(lockToken);
+    }
   }
 
   /// Connects to [port], performs device identity inquiry handshake, runs

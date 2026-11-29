@@ -7,6 +7,9 @@ import 'package:signal_chain_flutter/core/diagnostics/app_diagnostics_log.dart';
 import 'package:signal_chain_flutter/core/midi/midi_message.dart';
 import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
+import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
+import 'package:signal_chain_flutter/core/storage/flst_backup_repository.dart';
+import 'package:signal_chain_flutter/core/zd2/zd2_parser.dart';
 import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
 import 'package:signal_chain_flutter/features/editor/patch_editor_controller.dart';
 import 'package:signal_chain_flutter/models/device_family.dart';
@@ -16,8 +19,11 @@ import 'package:signal_chain_flutter/models/patch.dart';
 import 'package:signal_chain_flutter/protocols/catalogs/effect_catalog.dart';
 import 'package:signal_chain_flutter/protocols/zoom_file_transfer_service.dart';
 import 'package:signal_chain_flutter/protocols/zoom_ms_plus_protocol.dart';
+import 'package:signal_chain_flutter/protocols/zoom_onboard_effect_manager.dart';
 
 import '../core/zd2/flst_seq_parser_test.dart';
+import '../core/zd2/zd2_parser_test.dart';
+import '../helpers/mock_zoom_flash_device.dart';
 
 void main() {
   const port = MidiPortDescriptor(
@@ -363,6 +369,207 @@ void main() {
 
         expect(connection.isSyncingBank, isFalse);
         expect(connection.isMidiTransferActive, isFalse);
+      },
+    );
+
+    test(
+      'installEffectOnPedal and removeEffectFromPedal acquire MIDI transfer lock, block concurrent operations, update inventory + flashStorageInfo, and cache custom .ZD2 bytes',
+      () async {
+        final log = AppDiagnosticsLog(mirrorToDebugPrint: false);
+        final transport = MockMidiTransport(initialPorts: [port]);
+        final customRepo = InMemoryCustomEffectRepository();
+        final backupRepo = InMemoryFlstBackupRepository();
+
+        final initialFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'COMP.ZD2',
+                  version: '1.00',
+                  effectId: 0x01000010,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x04,
+              includeCloseMarker: true,
+              entries: [],
+            ),
+          ],
+        );
+
+        final customZd2 = buildSyntheticZd2(
+          targetMask: 0x00080000, // MS-60B+
+          version: '1.30',
+          groupByte: 0x04,
+          effectId: 0x04000999,
+          name: 'MY NAM',
+          groupName: 'PREAMP',
+          sections: [
+            (
+              tag: 'CODE',
+              payload: Uint8List.fromList(List<int>.filled(600, 0x42)),
+            ),
+          ],
+          trailer: List<int>.filled(16, 0x00),
+        );
+        final crc = Zd2Parser.calculatePayloadChecksum(
+          customZd2,
+          exclude16ByteTrailer: true,
+        );
+        ByteData.sublistView(customZd2).setUint32(0x08, crc, Endian.little);
+
+        final device = MockZoomFlashDevice(
+          initialFiles: {'FLST_SEQ.ZT2': initialFlst},
+          usePolledAckMode: true,
+        );
+
+        final connection = DeviceConnectionController(
+          transport: transport,
+          defaultFamily: DeviceFamily.zoomMs60bPlus,
+          enableHotPlugPolling: false,
+          customEffectRepository: customRepo,
+          flstBackupRepository: backupRepo,
+          diagnosticsLog: log,
+          effectDiscoveryTimeoutOverride: const Duration(milliseconds: 500),
+          isTest: true,
+        );
+        final editor = PatchEditorController(
+          transport: transport,
+          connectionController: connection,
+          initialPatch: sampleEditablePatch(),
+          diagnosticsLog: log,
+        );
+        connection.setEditorController(editor);
+        addTearDown(() async {
+          editor.dispose();
+          connection.dispose();
+          await transport.dispose();
+        });
+
+        // 1. Disconnected call must reject cleanly
+        await expectLater(
+          connection.installEffectOnPedal(
+            filename: 'MY_NAM.ZD2',
+            zd2Bytes: customZd2,
+          ),
+          throwsA(
+            isA<ZoomEffectSafetyException>().having(
+              (e) => e.code,
+              'code',
+              ZoomEffectSafetyErrorCode.notConnected,
+            ),
+          ),
+        );
+        expect(connection.onboardEffectOperationError, isNotNull);
+
+        // Connect as Zoom MS-60B+
+        await connection.connect(
+          port,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoDiscoverEffects: false,
+          autoSyncBank: false,
+        );
+
+        // Pause the first write-open (60 20 01) for MY_NAM.ZD2 so we can verify
+        // lock exclusivity against scanInstalledEffects, syncAllBankSlots, and live edits.
+        final pauseGate = Completer<void>();
+        MidiMessage? deferredReply;
+        transport.registerNullableResponder(
+          (req) =>
+              req.isSysEx &&
+              req.data.length >= 6 &&
+              req.data[1] == ZoomFileTransferService.manufacturerId,
+          (req) {
+            final reply = device.handleMessage(req);
+            if (!pauseGate.isCompleted &&
+                req.data.length > 16 &&
+                req.data[4] == ZoomFileTransferService.cmdFileTransfer &&
+                req.data[5] == ZoomFileTransferService.subCmdOpen &&
+                req.data[6] == ZoomFileTransferService.openModeWrite) {
+              deferredReply = reply;
+              // Return a stray poll echo which isZoomReply drops so the session stays paused
+              return ZoomFileTransferService.buildPollMessage();
+            }
+            return reply;
+          },
+        );
+
+        final installFuture = connection.installEffectOnPedal(
+          filename: 'MY_NAM.ZD2',
+          zd2Bytes: customZd2,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(connection.isManagingOnboardEffects, isTrue);
+        expect(connection.isMidiTransferActive, isTrue);
+        expect(connection.onboardEffectOperationStatus, isNotNull);
+
+        // Concurrent scan, bank sync, and remove must all be rejected while locked
+        final blockedScan = await connection.scanInstalledEffects();
+        expect(blockedScan.success, isFalse);
+
+        final beforeBlockedOps = transport.sentMessages.length;
+        await connection.syncAllBankSlots(slotCount: 2);
+        expect(connection.isSyncingBank, isFalse);
+
+        await expectLater(
+          connection.removeEffectFromPedal(intEffectId: 0x01000010),
+          throwsA(
+            isA<ZoomEffectSafetyException>().having(
+              (e) => e.code,
+              'code',
+              ZoomEffectSafetyErrorCode.deviceBusy,
+            ),
+          ),
+        );
+
+        // Live editor edits must emit zero MIDI while lock is held
+        await editor.updateParameter(0, 0, 8);
+        editor.toggleSlotEnabled(0);
+        expect(transport.sentMessages.length, equals(beforeBlockedOps));
+
+        // Release paused install
+        pauseGate.complete();
+        transport.simulateIncomingMessage(deferredReply!);
+        final installResult = await installFuture;
+
+        expect(installResult.filename, equals('MY_NAM.ZD2'));
+        expect(connection.isManagingOnboardEffects, isFalse);
+        expect(connection.isMidiTransferActive, isFalse);
+        expect(connection.onboardEffectOperationError, isNull);
+        expect(connection.installedEffectIds, containsAll(['0x01000010', '0x04000999']));
+        expect(connection.discoveredStockIds, contains('0x01000010'));
+        expect(connection.discoveredCustomIds, contains('0x04000999'));
+        expect(connection.flashStorageInfo, isNotNull);
+
+        // Custom effect metadata + raw .ZD2 bytes cached in CustomEffectRepository
+        expect(
+          await customRepo.hasBinary('0x04000999', generationTag: 'zoomMsPlus'),
+          isTrue,
+        );
+        expect(
+          await customRepo.loadBinary('0x04000999', generationTag: 'zoomMsPlus'),
+          equals(customZd2),
+        );
+
+        // Now remove the newly installed custom effect via controller
+        final removeResult = await connection.removeEffectFromPedal(
+          intEffectId: 0x04000999,
+        );
+        expect(removeResult.removedEntry.filename, equals('MY_NAM.ZD2'));
+        expect(connection.isManagingOnboardEffects, isFalse);
+        expect(connection.isMidiTransferActive, isFalse);
+        expect(connection.installedEffectIds, equals({'0x01000010'}));
+        expect(connection.discoveredCustomIds, isEmpty);
+        expect(connection.flashStorageInfo, isNotNull);
+        expect(device.hasFile('MY_NAM.ZD2'), isFalse);
       },
     );
   });

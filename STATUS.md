@@ -1,12 +1,29 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 1 Complete (Read-Only Protocol, Lossless `FLST_SEQ` AST & Integrity Guards)  
-**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 1 Completed  
+**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 2B Complete (Transactional `ZoomOnboardEffectManager`, Controller Wiring & Fault-Injection Rollback Tests)  
+**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 2B Completed  
 **Last Updated:** 2026-11-29
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 2B: Transactional `ZoomOnboardEffectManager`, Controller Wiring & Rollback Verification
+*Status:* **Completed** *(Zero UI changes — Phase 3 will wire the UI)*
+- [x] **Transactional `ZoomOnboardEffectManager` (`lib/protocols/zoom_onboard_effect_manager.dart`):**
+  * Implemented pure-Dart, injectable orchestrator taking `ZoomFileTransferService`, `FlstBackupRepository`, and optional `AppDiagnosticsLog` with hard-coded case-insensitive protected system filename denylist (`FLST_SEQ.ZT2`, `BLANK.ZD2`, `BYPASS.ZD2`, `GUARD.ZT2`) and immutable types (`ZoomEffectOperationProgress`, `ZoomEffectInstallResult`, `ZoomEffectRemoveResult`, `ZoomFlstRestoreResult`, `ZoomEffectSafetyException`).
+  * Implemented `installEffect` (strict 8.3 filename + strict `zoomMsPlus`/`zoomFour` generation validation rejecting `null`/unknown, live `FLST_SEQ.ZT2` round-trip & group existence check, collision & overwrite guards, fail-closed `60 29` `100 KiB` free-space floor, mandatory local `FLST_SEQ.ZT2` + pre-overwrite `.ZD2` backups before any write/delete SysEx, `.ZD2`-first upload with partial-file cleanup on failure, `FLST_SEQ.ZT2`-second upload with automatic rollback to original bytes on failure).
+  * Implemented `removeEffect` (live `FLST_SEQ.ZT2` round-trip, protected file guard, mandatory `FLST_SEQ.ZT2` + target `.ZD2` backups with optional `allowMissingFileCleanup` guard, `FLST_SEQ.ZT2`-first upload with automatic rollback leaving `.ZD2` intact on failure, `.ZD2` delete last).
+  * Implemented `restoreFlstBackup` (pre-validation & round-trip check, mandatory live pre-restore safety backup, verified `FLST_SEQ.ZT2` upload, post-restore `60 29` query).
+- [x] **`DeviceConnectionController` & `lib/main.dart` Wiring (`lib/features/connection/device_connection_controller.dart`, `lib/main.dart`):**
+  * Wired `ZoomOnboardEffectManager` into `DeviceConnectionController` and `SignalChainApp` (`lib/main.dart`) with exclusive MIDI transfer lock (`_tryAcquireMidiTransferLock`) guarding `installEffectOnPedal`, `removeEffectFromPedal`, and `restoreFlstBackup`.
+  * Exposed read-only Phase 3 UI state (`isManagingOnboardEffects`, `onboardEffectOperationStatus`, `onboardEffectOperationProgress`, `onboardEffectOperationError`), refreshed onboard inventory + `flashStorageInfo`, and cached installed custom `.ZD2` metadata + raw bytes in `CustomEffectRepository`.
+- [x] **Exhaustive Fault-Injection, Rollback & Lock Tests (`test/protocols/zoom_onboard_effect_manager_test.dart`, `test/features/midi_transfer_lock_test.dart`):**
+  * Verified both direct reply mode and MS-60B+ polled ACK mode across happy paths, all safety guards (protected files, invalid 8.3 names, generation mismatch/unknown, missing group, collisions, `< 100 KB` floor, fail-closed `60 29`, backup-failure zero-write abort), all fault-injection rollbacks, and controller lock exclusivity + state updates.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **542 passing tests** (0 failures).
+
+---
 
 ### 🟢 Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 1: Read-Only Protocol, Lossless `FLST_SEQ` Serializer & Integrity Guards
 *Status:* **Completed** *(100% Read-Only Hardware Boundary — zero `60 20 01`, `60 23`, or `60 24` write/delete commands)*

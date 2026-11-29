@@ -47,7 +47,9 @@ import 'models/parameter_descriptor.dart';
 import 'models/patch.dart';
 import 'protocols/catalogs/effect_catalog.dart';
 import 'protocols/line6_bass_pod_pro_protocol.dart';
+import 'protocols/zoom_file_transfer_service.dart';
 import 'protocols/zoom_ms_plus_protocol.dart';
+import 'protocols/zoom_onboard_effect_manager.dart';
 
 bool get _isRunningInFlutterTest =>
     const bool.fromEnvironment('FLUTTER_TEST') ||
@@ -76,6 +78,7 @@ class SignalChainApp extends StatefulWidget {
   final SetlistRepository? setlistRepository;
   final CustomEffectRepository? customEffectRepository;
   final FlstBackupRepository? flstBackupRepository;
+  final ZoomOnboardEffectManager? onboardEffectManager;
   final DeviceConnectionController? connectionController;
   final PatchEditorController? editorController;
   final PatchLibraryController? libraryController;
@@ -89,6 +92,7 @@ class SignalChainApp extends StatefulWidget {
     this.setlistRepository,
     this.customEffectRepository,
     this.flstBackupRepository,
+    this.onboardEffectManager,
     this.connectionController,
     this.editorController,
     this.libraryController,
@@ -209,6 +213,26 @@ class _SignalChainAppState extends State<SignalChainApp> {
                 androidStorageRoot: widget.androidStorageRoot,
               ));
     _connectionController.setFlstBackupRepository(_flstBackupRepo);
+
+    final onboardEffectManager = widget.onboardEffectManager ??
+        ZoomOnboardEffectManager(
+          fileTransferService: ZoomFileTransferService(
+            transport: _transport,
+            modelId: ZoomMsPlusProtocol.familyIdByte,
+            packetTimeout: _connectionController.effectDiscoveryPacketTimeout,
+            pcModeAckTimeout: _isRunningInWidgetTest
+                ? const Duration(milliseconds: 15)
+                : const Duration(milliseconds: 250),
+            closeAckTimeout: _isRunningInWidgetTest
+                ? const Duration(milliseconds: 15)
+                : const Duration(milliseconds: 200),
+            pacingDelay: _connectionController.pacingDelay,
+            diagnosticsLog: _connectionController.diagnosticsLog,
+          ),
+          backupRepository: _flstBackupRepo,
+          diagnosticsLog: _connectionController.diagnosticsLog,
+        );
+    _connectionController.setOnboardEffectManager(onboardEffectManager);
 
     _setlistRepo = widget.setlistRepository ??
         (_isRunningInWidgetTest
