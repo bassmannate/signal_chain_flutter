@@ -1220,6 +1220,111 @@ void main() {
         );
       },
     );
+
+    MidiMessage? minus8Responder(
+      MockZoomFlashDevice device,
+      MidiMessage req, {
+      required bool always,
+    }) {
+      final reply = device.handleMessage(req);
+      final d = req.data;
+      if (reply != null && d.length >= 6 && d[4] == 0x60 && d[5] == 0x22) {
+        var isEof = false;
+        try {
+          isEof = ZoomFileTransferService.decodeChunkResponseMessage(
+            reply,
+            modelId: device.modelId,
+            filename: 'X.ZD2',
+            chunkIndex: 1,
+          ).isEof;
+        } catch (_) {}
+        if (always || isEof) {
+          return MidiMessage.sysEx([
+            0x52, 0x00, device.modelId, 0x60, 0x03,
+            0x78, 0x7F, 0x7F, 0x7F, 0x0F,
+          ]);
+        }
+      }
+      return reply;
+    }
+
+    Future<(ZoomFileTransferService, MockMidiTransport)> minus8Setup({
+      required bool always,
+    }) async {
+      final payload = Uint8List.fromList(
+        List<int>.generate(700, (i) => (i * 31 + 7) & 0xFF),
+      );
+      final transport = MockMidiTransport(initialPorts: [port]);
+      final device = MockZoomFlashDevice(
+        initialFiles: {'X.ZD2': payload},
+      ); // Not attached: standalone responder below is the only one.
+      transport.registerNullableResponder(
+        (m) => true,
+        (m) => minus8Responder(device, m, always: always),
+      );
+      await transport.connect(port.id);
+      addTearDown(() => transport.dispose());
+      return (
+        ZoomFileTransferService(
+          transport: transport,
+          packetTimeout: const Duration(milliseconds: 100),
+          pcModeAckTimeout: const Duration(milliseconds: 20),
+          closeAckTimeout: const Duration(milliseconds: 20),
+          diagnosticsLog: AppDiagnosticsLog(mirrorToDebugPrint: false),
+        ),
+        transport,
+      );
+    }
+
+    test('downloadFile treats 60 03 code -8 after data chunks as clean EOF',
+        () async {
+      final (service, _) = await minus8Setup(always: false);
+      final bytes = await service.downloadFile('X.ZD2');
+      expect(bytes.length, equals(700));
+    });
+
+    test('downloadFile still fails on code -8 at chunk 0 with 0 bytes',
+        () async {
+      final (service, _) = await minus8Setup(always: true);
+      await expectLater(
+        () => service.downloadFile('X.ZD2'),
+        throwsA(isA<ZoomFileTransferException>()),
+      );
+    });
+
+    test('uploadFile commits 60 21 -> 60 09 -> read-back open 60 20 02',
+        () async {
+      final transport = MockMidiTransport(initialPorts: [port]);
+      final device = MockZoomFlashDevice(
+        totalBytes: 100000,
+        transport: transport,
+      );
+      await transport.connect(port.id);
+      addTearDown(() => transport.dispose());
+      final service = ZoomFileTransferService(
+        transport: transport,
+        packetTimeout: const Duration(milliseconds: 100),
+        pcModeAckTimeout: const Duration(milliseconds: 20),
+        closeAckTimeout: const Duration(milliseconds: 20),
+        diagnosticsLog: AppDiagnosticsLog(mirrorToDebugPrint: false),
+      );
+      final payload = Uint8List.fromList(
+        List<int>.generate(900, (i) => (i * 53 + 0x91) & 0xFF),
+      );
+      await service.uploadFile('NEW_FX.ZD2', payload, verifyReadBack: true);
+      expect(device.readFile('NEW_FX.ZD2'), equals(payload));
+
+      final cmds = transport.sentMessages
+          .where((m) => m.data.length >= 7 && m.data[4] == 0x60)
+          .toList();
+      final subs = cmds.map((m) => m.data[5]).toList();
+      final closeIdx = subs.indexOf(0x21);
+      final readOpenIdx =
+          cmds.indexWhere((m) => m.data[5] == 0x20 && m.data[6] == 0x02);
+      final commitIdx = subs.indexOf(0x09);
+      expect(closeIdx, greaterThanOrEqualTo(0));
+      expect(commitIdx, greaterThan(closeIdx));
+      expect(readOpenIdx, greaterThan(commitIdx));
+    });
   });
 }
-

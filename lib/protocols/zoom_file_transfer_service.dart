@@ -343,6 +343,13 @@ class ZoomReadSession {
           modelId: _service.modelId,
         );
         if (readAckErr != null) {
+          if (readAckErr.code == -8 && chunkIndex > 0 && buffer.length > 0) {
+            _service._logMessage(
+              'INFO RX EOF("$tail" via status -8 after $chunkIndex chunks, '
+              '${buffer.length} bytes)',
+            );
+            break;
+          }
           final msg =
               '${readAckErr.description} requesting chunk $chunkIndex of "$tail". '
               'Reply: ${ZoomFileTransferService.formatSysExSummary(lastReply)}';
@@ -375,6 +382,13 @@ class ZoomReadSession {
             modelId: _service.modelId,
           );
           if (chunkErr != null) {
+            if (chunkErr.code == -8 && chunkIndex > 0 && buffer.length > 0) {
+              _service._logMessage(
+                'INFO RX EOF("$tail" via status -8 after $chunkIndex chunks, '
+                '${buffer.length} bytes)',
+              );
+              break;
+            }
             final msg =
                 '${chunkErr.description} reading chunk $chunkIndex of "$tail". '
                 'Reply: ${ZoomFileTransferService.formatSysExSummary(chunkReply)}';
@@ -984,28 +998,33 @@ class ZoomWriteSession extends ZoomReadSession {
         await _service._closeOpenFileHandle(
           filename: tail,
           awaitReplies: openAcked,
+          // Flash may still be flushing after a large write (MS-60B+).
+          replyTimeout: _service.packetTimeout > const Duration(seconds: 3)
+              ? _service.packetTimeout
+              : const Duration(seconds: 3),
         );
       }
     }
 
-    // Flush/commit flash metadata with 60 09 before read-back verification.
-    _ensureActive();
-    final commitReq = ZoomFileTransferService.buildCloseFinalizeMessage(
-      modelId: _service.modelId,
-    );
-    _service._logControl('TX commit("$tail")', commitReq);
-    try {
-      final commitAck = await _service._sendAndAwaitZoomReply(
-        commitReq,
-        timeout: _service.closeAckTimeout,
-        isCancelled: _isCancelled,
-      );
-      _service._logControl('RX commit("$tail")', commitAck);
-    } on TimeoutException {
-      // Non-fatal: real MS-60B+ hardware often accepts 60 09 without an ACK frame.
-      _service._logMessage('INFO commit("$tail"): 60 09 sent (no ACK reply)');
+    // zoomzt2.py file_close(): 60 21 then 60 09 commits the written file.
+    if (_service.transport.isConnected) {
+      try {
+        final commit = ZoomFileTransferService.buildCloseFinalizeMessage(
+          modelId: _service.modelId,
+        );
+        _service._logControl('TX commit("$tail")', commit);
+        final ack = await _service._sendAndAwaitZoomReply(
+          commit,
+          timeout: _service.closeAckTimeout,
+        );
+        _service._logControl('RX commit("$tail")', ack);
+      } catch (e) {
+        _service._logMessage('WARN commit("$tail") failed: $e');
+      }
     }
-
+    // Brief settle delay so flash is ready before read-back open.
+    _ensureActive();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
     if (_service.pacingDelay > Duration.zero &&
         _service.transport.isConnected) {
       await Future<void>.delayed(_service.pacingDelay);
@@ -2341,15 +2360,17 @@ class ZoomFileTransferService {
   Future<void> _closeOpenFileHandle({
     required String filename,
     required bool awaitReplies,
+    Duration? replyTimeout,
   }) async {
     final closeHandle = buildCloseHandleMessage(modelId: modelId);
+    final ackTimeout = replyTimeout ?? closeAckTimeout;
 
     if (awaitReplies) {
       try {
         _logControl('TX close-handle("$filename")', closeHandle);
         var closeAck = await _sendAndAwaitZoomReply(
           closeHandle,
-          timeout: closeAckTimeout,
+          timeout: ackTimeout,
         );
         _logControl('RX close-handle("$filename")', closeAck);
         if (isImmediateAck(closeAck, modelId: modelId) &&
@@ -2358,7 +2379,7 @@ class ZoomFileTransferService {
           _logControl('TX close-handle-poll("$filename")', pollReq);
           closeAck = await _sendAndAwaitZoomReply(
             pollReq,
-            timeout: closeAckTimeout,
+            timeout: ackTimeout,
           );
           _logControl('RX close-handle-poll("$filename")', closeAck);
         }
