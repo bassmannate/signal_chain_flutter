@@ -1,12 +1,28 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.4.0` (`1.4.0+5`) Release Ready — Onboard Zoom `.ZD2` + `.ZIC` Effect Management Hardware-Verified on Zoom MS-60B+  
-**Active Milestone:** `v1.4.0` (`1.4.0+5`) Release Finalized  
+**Current Status:** `v1.5.0` Milestone 1 Completed — Pure-Dart Zoom Handy Guitar Lab Archive Client (`lib/core/archive/`)  
+**Active Milestone:** `v1.5.0` Milestone 1 Completed *(Version held at `1.4.0+5`)*  
 **Last Updated:** 2026-12-01
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 `v1.5.0` Milestone 1 — Pure-Dart Zoom Handy Guitar Lab Archive Client
+*Status:* **Completed** *(Zero external `pub.dev` packages — `dart:io` only; zero proprietary Zoom binaries bundled)*
+- [x] **Supported Archive Endpoints & Resilient `HGL_AllZDL.lst` Parser (`lib/core/archive/hgl_catalog.dart`):**
+  * Defined `HglArchiveTarget` presets for `MS-60B+` (`HGL_for_MS60B_Plus`), `MS-50G+` (`HGL_for_MS50G_Plus`), `MS-70CDR+` (`HGL_for_MS70CDR_Plus`), `MS-80IR+` (`HGL_for_MS80IR_Plus`), and `MS-90LP+` (`HGL_for_MS90LP_Plus`) under `https://www.zoom.co.jp/archive/GUITAR_LAB/` with injectable base URL normalization and path-traversal guards.
+  * Implemented `HglCatalogParser` parsing plain `<STEM>.ZIP` lines, CSV/TSV delimited rows (optional `category`/`version`/`displayName`, RFC-4180 quoted values, optional header rows, and unknown trailing columns preserved safely in `extraColumns`), BOMs, CRLF/CR/LF endings, blank lines, and `#`/`//` comments with case-insensitive stem deduplication.
+- [x] **Pure-Dart Archive Downloader, `.ZIC` Case-Insensitive Probe & Local Auto-Pairing (`lib/core/archive/hgl_archive_client.dart`, `lib/core/storage/app_storage_paths.dart`):**
+  * Implemented injectable `HglHttpTransport` + `DartIoHglHttpTransport` (`dart:io` `HttpClient` with configurable connection/request timeouts, response size cap, and structured `HglArchiveException` kinds: `networkUnreachable`, `httpError`, `corruptZip`, `invalidZd2`, `storageError`).
+  * Implemented `HglArchiveClient.fetchCatalog`, `downloadEffect`/`downloadEffectByStem`: downloads `<MODEL_DIR>/ZDLF/<STEM>.ZIP`, extracts `<STEM>.ZD2` via `SimpleZipReader`, validates via `Zd2Parser` before writing anything to disk, probes `<MODEL_DIR>/EffectIcon/ZIC/<STEM>.zip` first with automatic HTTP `404` fallback to `<STEM>.ZIP` (treating `404` on both as a non-fatal missing icon), and persists auto-paired `<STEM>.ZD2` + `<STEM>.ZIC` into `CustomEffectRepository` (`FileSystemCustomEffectRepository` matching manual import paths on Linux XDG, Windows `APPDATA`, macOS, and Android `context.filesDir` via `AppStoragePaths.forPlatform`).
+  * Exposed `getCachedStems`, `isStemCached`, and `getCachedEffectStatus` helpers to query locally cached stems and `.ZD2`/`.ZIC` availability.
+- [x] **Automated Verification:**
+  * Added 19 unit tests across `test/core/archive/hgl_catalog_test.dart` and `test/core/archive/hgl_archive_client_test.dart` covering catalog parsing variants, `.zip` -> `.ZIP` 404 fallback, missing-icon tolerance, corrupt ZIP/ZD2 rejection, temp-dir filesystem auto-pairing, platform storage paths, and live loopback `DartIoHglHttpTransport`.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **617 passing tests** (0 failures).
+
+---
 
 ### 🟢 Release `v1.4.0` (`1.4.0+5`) — Hardware-Verified Onboard Zoom `.ZD2` & `.ZIC` Effect Management
 *Status:* **Completed & Released** *(Bumped `pubspec.yaml`, `AppInfo.version`, packaging metadata, `README.md`, and `fastlane/metadata/android/en-US/changelogs/5.txt` to `1.4.0+5`)*

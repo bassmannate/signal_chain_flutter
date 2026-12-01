@@ -1,0 +1,650 @@
+import '../../models/device_family.dart';
+
+/// Supported Zoom Handy Guitar Lab public archive endpoint target.
+class HglArchiveTarget {
+  /// Default Zoom public Handy Guitar Lab archive base URL.
+  static const String defaultBaseUrl =
+      'https://www.zoom.co.jp/archive/GUITAR_LAB/';
+
+  /// Default parsed [Uri] for [defaultBaseUrl].
+  static final Uri defaultBaseUri = Uri.parse(defaultBaseUrl);
+
+  /// Catalog index filename inside each model directory.
+  static const String catalogIndexFileName = 'HGL_AllZDL.lst';
+
+  /// Subdirectory hosting zipped `.ZD2` DSP effect archives (`<STEM>.ZIP`).
+  static const String zd2ArchiveSubdir = 'ZDLF';
+
+  /// Subdirectory hosting zipped `.ZIC` icon archives (`<STEM>.zip` / `<STEM>.ZIP`).
+  static const String zicArchiveSubdir = 'EffectIcon/ZIC';
+
+  /// Stable identifier for this target (e.g., `'ms60b_plus'`).
+  final String id;
+
+  /// Human-readable pedal model name (e.g., `'MS-60B+'`).
+  final String displayName;
+
+  /// Remote model directory name under [defaultBaseUrl]
+  /// (e.g., `'HGL_for_MS60B_Plus'`).
+  final String directoryName;
+
+  /// Matching [DeviceFamily] when represented in Signal Chain's device enum,
+  /// or `null` for sibling MS+ models without a dedicated editor family entry.
+  final DeviceFamily? deviceFamily;
+
+  const HglArchiveTarget({
+    required this.id,
+    required this.displayName,
+    required this.directoryName,
+    this.deviceFamily,
+  });
+
+  static const HglArchiveTarget ms60bPlus = HglArchiveTarget(
+    id: 'ms60b_plus',
+    displayName: 'MS-60B+',
+    directoryName: 'HGL_for_MS60B_Plus',
+    deviceFamily: DeviceFamily.zoomMs60bPlus,
+  );
+
+  static const HglArchiveTarget ms50gPlus = HglArchiveTarget(
+    id: 'ms50g_plus',
+    displayName: 'MS-50G+',
+    directoryName: 'HGL_for_MS50G_Plus',
+    deviceFamily: DeviceFamily.zoomMs50gPlus,
+  );
+
+  static const HglArchiveTarget ms70cdrPlus = HglArchiveTarget(
+    id: 'ms70cdr_plus',
+    displayName: 'MS-70CDR+',
+    directoryName: 'HGL_for_MS70CDR_Plus',
+    deviceFamily: DeviceFamily.zoomMs70cdrPlus,
+  );
+
+  static const HglArchiveTarget ms80irPlus = HglArchiveTarget(
+    id: 'ms80ir_plus',
+    displayName: 'MS-80IR+',
+    directoryName: 'HGL_for_MS80IR_Plus',
+  );
+
+  static const HglArchiveTarget ms90lpPlus = HglArchiveTarget(
+    id: 'ms90lp_plus',
+    displayName: 'MS-90LP+',
+    directoryName: 'HGL_for_MS90LP_Plus',
+  );
+
+  /// All built-in preset Zoom Handy Guitar Lab archive targets.
+  static const List<HglArchiveTarget> presets = [
+    ms60bPlus,
+    ms50gPlus,
+    ms70cdrPlus,
+    ms80irPlus,
+    ms90lpPlus,
+  ];
+
+  /// Ensures [baseUri] ends with a trailing `/` so relative path resolution
+  /// preserves the final directory segment (e.g., `/archive/GUITAR_LAB/`).
+  static Uri normalizeBaseUri(Uri baseUri) {
+    if (baseUri.path.endsWith('/')) {
+      return baseUri;
+    }
+    return baseUri.replace(path: '${baseUri.path}/');
+  }
+
+  /// Looks up a preset target matching [family], or returns `null` if none matches.
+  static HglArchiveTarget? fromDeviceFamily(DeviceFamily family) {
+    for (final target in presets) {
+      if (target.deviceFamily == family) {
+        return target;
+      }
+    }
+    return null;
+  }
+
+  /// Looks up a preset target by [displayName], [directoryName], or [id]
+  /// (case-insensitive).
+  static HglArchiveTarget? fromName(String name) {
+    final normalized = name.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    for (final target in presets) {
+      if (target.displayName.toLowerCase() == normalized ||
+          target.directoryName.toLowerCase() == normalized ||
+          target.id.toLowerCase() == normalized) {
+        return target;
+      }
+    }
+    return null;
+  }
+
+  /// Returns `<base>/<MODEL_DIR>/HGL_AllZDL.lst`.
+  Uri catalogIndexUri({Uri? baseUri}) {
+    final root = normalizeBaseUri(baseUri ?? defaultBaseUri);
+    return root.resolve('$directoryName/$catalogIndexFileName');
+  }
+
+  /// Returns `<base>/<MODEL_DIR>/ZDLF/<STEM>.ZIP`.
+  Uri zd2ZipUri(String stem, {Uri? baseUri}) {
+    final cleanStem = _validatePathSegmentStem(stem);
+    final root = normalizeBaseUri(baseUri ?? defaultBaseUri);
+    return root.resolve('$directoryName/$zd2ArchiveSubdir/$cleanStem.ZIP');
+  }
+
+  /// Returns `<base>/<MODEL_DIR>/EffectIcon/ZIC/<STEM>.zip` (primary probe).
+  Uri zicZipLowerUri(String stem, {Uri? baseUri}) {
+    final cleanStem = _validatePathSegmentStem(stem);
+    final root = normalizeBaseUri(baseUri ?? defaultBaseUri);
+    return root.resolve('$directoryName/$zicArchiveSubdir/$cleanStem.zip');
+  }
+
+  /// Returns `<base>/<MODEL_DIR>/EffectIcon/ZIC/<STEM>.ZIP` (404 fallback probe).
+  Uri zicZipUpperUri(String stem, {Uri? baseUri}) {
+    final cleanStem = _validatePathSegmentStem(stem);
+    final root = normalizeBaseUri(baseUri ?? defaultBaseUri);
+    return root.resolve('$directoryName/$zicArchiveSubdir/$cleanStem.ZIP');
+  }
+
+  static String _validatePathSegmentStem(String stem) {
+    final trimmed = stem.trim();
+    if (trimmed.isEmpty ||
+        trimmed.contains('/') ||
+        trimmed.contains('\\') ||
+        trimmed.contains('..')) {
+      throw ArgumentError.value(stem, 'stem', 'Invalid effect archive stem.');
+    }
+    return trimmed;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HglArchiveTarget &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          displayName == other.displayName &&
+          directoryName == other.directoryName &&
+          deviceFamily == other.deviceFamily;
+
+  @override
+  int get hashCode => Object.hash(id, displayName, directoryName, deviceFamily);
+
+  @override
+  String toString() => 'HglArchiveTarget($displayName -> $directoryName)';
+}
+
+/// Structured entry parsed from a Zoom Handy Guitar Lab `HGL_AllZDL.lst` index.
+class HglCatalogEntry {
+  /// Base effect stem without extension (e.g., `'SHMR_PLT'`).
+  final String stem;
+
+  /// Archive filename (e.g., `'SHMR_PLT.ZIP'`).
+  final String zipFileName;
+
+  /// Optional category metadata parsed from delimited columns.
+  final String? category;
+
+  /// Optional version string parsed from delimited columns.
+  final String? version;
+
+  /// Optional human-readable display name parsed from delimited columns.
+  final String? displayName;
+
+  /// Any additional unknown trailing columns preserved without failing parsing.
+  final List<String> extraColumns;
+
+  const HglCatalogEntry({
+    required this.stem,
+    required this.zipFileName,
+    this.category,
+    this.version,
+    this.displayName,
+    this.extraColumns = const [],
+  });
+
+  /// Uppercase stem used for case-insensitive cache matching.
+  String get normalizedStem => stem.toUpperCase();
+
+  /// Expected `.ZD2` filename derived from [stem] (e.g., `'SHMR_PLT.ZD2'`).
+  String get zd2FileName => '$stem.ZD2';
+
+  /// Expected companion `.ZIC` filename derived from [stem] (e.g., `'SHMR_PLT.ZIC'`).
+  String get zicFileName => '$stem.ZIC';
+
+  /// Display label falling back to [stem] when [displayName] is absent.
+  String get label => (displayName != null && displayName!.trim().isNotEmpty)
+      ? displayName!.trim()
+      : stem;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! HglCatalogEntry || runtimeType != other.runtimeType) {
+      return false;
+    }
+    if (stem != other.stem ||
+        zipFileName != other.zipFileName ||
+        category != other.category ||
+        version != other.version ||
+        displayName != other.displayName ||
+        extraColumns.length != other.extraColumns.length) {
+      return false;
+    }
+    for (int i = 0; i < extraColumns.length; i++) {
+      if (extraColumns[i] != other.extraColumns[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    stem,
+    zipFileName,
+    category,
+    version,
+    displayName,
+    Object.hashAll(extraColumns),
+  );
+
+  @override
+  String toString() =>
+      'HglCatalogEntry(stem: $stem, zipFileName: $zipFileName, '
+      'category: $category, version: $version, displayName: $displayName)';
+}
+
+/// Fetched and parsed catalog index for a specific [HglArchiveTarget].
+class HglCatalog {
+  final HglArchiveTarget target;
+  final List<HglCatalogEntry> entries;
+  final Uri? sourceUri;
+  final DateTime? fetchedAt;
+
+  HglCatalog({
+    required this.target,
+    required List<HglCatalogEntry> entries,
+    this.sourceUri,
+    this.fetchedAt,
+  }) : entries = List<HglCatalogEntry>.unmodifiable(entries);
+
+  /// Finds the first entry matching [stem] (case-insensitive), or `null`.
+  HglCatalogEntry? findByStem(String stem) {
+    final upper = stem.trim().toUpperCase();
+    if (upper.isEmpty) return null;
+    for (final entry in entries) {
+      if (entry.normalizedStem == upper) {
+        return entry;
+      }
+    }
+    return null;
+  }
+}
+
+/// Resilient pure-Dart parser for Zoom Handy Guitar Lab `HGL_AllZDL.lst` files.
+class HglCatalogParser {
+  HglCatalogParser._();
+
+  static final RegExp _versionPattern = RegExp(
+    r'^v?\d+(?:\.\d+)+[a-z]?$|^v\d+[a-z]?$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _safeStemPattern = RegExp(r'^[A-Za-z0-9_.\-]+$');
+
+  static const Set<String> _fileHeaderNames = {
+    'file',
+    'filename',
+    'file_name',
+    'zip',
+    'zipfile',
+    'zipfilename',
+    'zip_file',
+    'zip_filename',
+    'stem',
+    'zdl',
+    'zd2',
+  };
+
+  static const Set<String> _categoryHeaderNames = {
+    'category',
+    'group',
+    'groupname',
+    'group_name',
+    'type',
+  };
+
+  static const Set<String> _versionHeaderNames = {
+    'version',
+    'ver',
+    'rev',
+  };
+
+  static const Set<String> _displayNameHeaderNames = {
+    'name',
+    'displayname',
+    'display_name',
+    'title',
+    'effectname',
+    'effect_name',
+    'effect',
+  };
+
+  /// Parses the text content of an `HGL_AllZDL.lst` file into deduplicated
+  /// [HglCatalogEntry] records.
+  ///
+  /// Tolerates UTF-8 BOMs, CRLF/CR/LF line endings, blank lines, `#` and `//`
+  /// comments, trailing whitespace, plain `<STEM>.ZIP` lines, CSV/TSV rows,
+  /// optional header rows, and unknown trailing columns.
+  static List<HglCatalogEntry> parseLines(String content) {
+    if (content.isEmpty) return const [];
+
+    var cleanedContent = content;
+    if (cleanedContent.startsWith('\uFEFF')) {
+      cleanedContent = cleanedContent.substring(1);
+    }
+
+    final rawLines = cleanedContent.split(RegExp(r'\r\n|\n|\r'));
+    final entries = <HglCatalogEntry>[];
+    final seenUpperStems = <String>{};
+
+    _HeaderMapping? headerMapping;
+    bool sawDataLine = false;
+
+    for (final rawLine in rawLines) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#') || line.startsWith('//')) {
+        continue;
+      }
+
+      final columns = _splitColumns(line);
+      if (columns.isEmpty) continue;
+
+      if (!sawDataLine && headerMapping == null) {
+        final maybeHeader = _tryParseHeaderRow(columns);
+        if (maybeHeader != null) {
+          headerMapping = maybeHeader;
+          continue;
+        }
+      }
+
+      final parsed = _parseRow(columns, headerMapping: headerMapping);
+      if (parsed == null) continue;
+
+      sawDataLine = true;
+      final upperStem = parsed.normalizedStem;
+      if (seenUpperStems.add(upperStem)) {
+        entries.add(parsed);
+      }
+    }
+
+    return List<HglCatalogEntry>.unmodifiable(entries);
+  }
+
+  static List<String> _splitColumns(String line) {
+    // Prefer tab delimiting when tabs are present and no unquoted comma exists
+    // before the first tab.
+    if (line.contains('\t')) {
+      return line.split('\t').map((c) => c.trim()).toList();
+    }
+    if (!line.contains(',')) {
+      return [line.trim()];
+    }
+
+    // Minimal RFC-4180 CSV column splitter supporting quoted fields.
+    final cols = <String>[];
+    final buf = StringBuffer();
+    bool inQuotes = false;
+
+    for (int i = 0; i < line.length; i++) {
+      final ch = line[i];
+      if (ch == '"') {
+        if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+          buf.write('"');
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch == ',' && !inQuotes) {
+        cols.add(buf.toString().trim());
+        buf.clear();
+      } else {
+        buf.write(ch);
+      }
+    }
+    cols.add(buf.toString().trim());
+    return cols;
+  }
+
+  static _HeaderMapping? _tryParseHeaderRow(List<String> columns) {
+    if (columns.length < 2) return null;
+    // Never treat a row containing a .zip or .zd2 filename as a header row.
+    if (columns.any(_hasArchiveExtension)) return null;
+
+    int? fileIdx;
+    int? categoryIdx;
+    int? versionIdx;
+    int? displayNameIdx;
+    int matchedKeywords = 0;
+
+    for (int i = 0; i < columns.length; i++) {
+      final key = columns[i].toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '');
+      if (fileIdx == null && _fileHeaderNames.contains(key)) {
+        fileIdx = i;
+        matchedKeywords++;
+      } else if (categoryIdx == null && _categoryHeaderNames.contains(key)) {
+        categoryIdx = i;
+        matchedKeywords++;
+      } else if (versionIdx == null && _versionHeaderNames.contains(key)) {
+        versionIdx = i;
+        matchedKeywords++;
+      } else if (displayNameIdx == null &&
+          _displayNameHeaderNames.contains(key)) {
+        displayNameIdx = i;
+        matchedKeywords++;
+      }
+    }
+
+    if (fileIdx != null && matchedKeywords >= 2) {
+      return _HeaderMapping(
+        fileIdx: fileIdx,
+        categoryIdx: categoryIdx,
+        versionIdx: versionIdx,
+        displayNameIdx: displayNameIdx,
+      );
+    }
+    return null;
+  }
+
+  static HglCatalogEntry? _parseRow(
+    List<String> columns, {
+    _HeaderMapping? headerMapping,
+  }) {
+    if (headerMapping != null) {
+      return _parseMappedRow(columns, headerMapping);
+    }
+
+    // Locate the filename/stem column: prefer column 0 if it already carries a
+    // .zip/.zd2 extension, otherwise scan for a column with .zip/.zd2, falling
+    // back to column 0.
+    int fileIdx = 0;
+    if (!_hasArchiveExtension(columns[0])) {
+      for (int i = 1; i < columns.length; i++) {
+        if (_hasArchiveExtension(columns[i])) {
+          fileIdx = i;
+          break;
+        }
+      }
+    }
+
+    final fileInfo = _extractStemAndZipName(columns[fileIdx]);
+    if (fileInfo == null) return null;
+
+    final remaining = <String>[];
+    for (int i = 0; i < columns.length; i++) {
+      if (i == fileIdx) continue;
+      remaining.add(columns[i]);
+    }
+
+    // Trim trailing empty columns caused by stray trailing commas/tabs.
+    while (remaining.isNotEmpty && remaining.last.isEmpty) {
+      remaining.removeLast();
+    }
+
+    String? category;
+    String? version;
+    String? displayName;
+    List<String> extraColumns = const [];
+
+    if (remaining.length == 1) {
+      final v0 = _nonEmptyOrNull(remaining[0]);
+      if (v0 != null) {
+        if (_looksLikeVersion(v0)) {
+          version = v0;
+        } else {
+          category = v0;
+        }
+      }
+    } else if (remaining.length == 2) {
+      final v0 = _nonEmptyOrNull(remaining[0]);
+      final v1 = _nonEmptyOrNull(remaining[1]);
+      if (v0 != null && _looksLikeVersion(v0) && (v1 == null || !_looksLikeVersion(v1))) {
+        version = v0;
+        displayName = v1;
+      } else if (v1 != null && _looksLikeVersion(v1)) {
+        category = v0;
+        version = v1;
+      } else {
+        category = v0;
+        displayName = v1;
+      }
+    } else if (remaining.length >= 3) {
+      category = _nonEmptyOrNull(remaining[0]);
+      version = _nonEmptyOrNull(remaining[1]);
+      displayName = _nonEmptyOrNull(remaining[2]);
+      if (remaining.length > 3) {
+        extraColumns = List<String>.unmodifiable(
+          remaining.sublist(3).where((c) => c.isNotEmpty),
+        );
+      }
+    }
+
+    return HglCatalogEntry(
+      stem: fileInfo.stem,
+      zipFileName: fileInfo.zipFileName,
+      category: category,
+      version: version,
+      displayName: displayName,
+      extraColumns: extraColumns,
+    );
+  }
+
+  static HglCatalogEntry? _parseMappedRow(
+    List<String> columns,
+    _HeaderMapping mapping,
+  ) {
+    if (mapping.fileIdx >= columns.length) return null;
+    final fileInfo = _extractStemAndZipName(columns[mapping.fileIdx]);
+    if (fileInfo == null) return null;
+
+    String? readCol(int? idx) {
+      if (idx == null || idx >= columns.length) return null;
+      return _nonEmptyOrNull(columns[idx]);
+    }
+
+    final knownIndices = <int>{
+      mapping.fileIdx,
+      ?mapping.categoryIdx,
+      ?mapping.versionIdx,
+      ?mapping.displayNameIdx,
+    };
+
+    final extras = <String>[];
+    for (int i = 0; i < columns.length; i++) {
+      if (!knownIndices.contains(i) && columns[i].isNotEmpty) {
+        extras.add(columns[i]);
+      }
+    }
+
+    return HglCatalogEntry(
+      stem: fileInfo.stem,
+      zipFileName: fileInfo.zipFileName,
+      category: readCol(mapping.categoryIdx),
+      version: readCol(mapping.versionIdx),
+      displayName: readCol(mapping.displayNameIdx),
+      extraColumns: List<String>.unmodifiable(extras),
+    );
+  }
+
+  static bool _hasArchiveExtension(String value) {
+    final lower = value.trim().toLowerCase();
+    return lower.endsWith('.zip') || lower.endsWith('.zd2');
+  }
+
+  static bool _looksLikeVersion(String value) =>
+      _versionPattern.hasMatch(value.trim());
+
+  static String? _nonEmptyOrNull(String value) {
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static ({String stem, String zipFileName})? _extractStemAndZipName(
+    String rawToken,
+  ) {
+    var cleaned = rawToken.trim();
+    if (cleaned.isEmpty) return null;
+
+    // Strip wrapping quotes if present.
+    if (cleaned.length >= 2 &&
+        ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+            (cleaned.startsWith("'") && cleaned.endsWith("'")))) {
+      cleaned = cleaned.substring(1, cleaned.length - 1).trim();
+    }
+    if (cleaned.isEmpty) return null;
+
+    // Normalize slashes and guard against path traversal.
+    final normalizedPath = cleaned.replaceAll('\\', '/');
+    final segments = normalizedPath.split('/');
+    if (segments.any((s) => s == '..')) {
+      return null;
+    }
+
+    final baseName = segments.last.trim();
+    if (baseName.isEmpty) return null;
+
+    final lowerBase = baseName.toLowerCase();
+    final String stem;
+    final String zipFileName;
+
+    if (lowerBase.endsWith('.zip')) {
+      stem = baseName.substring(0, baseName.length - 4);
+      zipFileName = baseName;
+    } else if (lowerBase.endsWith('.zd2')) {
+      stem = baseName.substring(0, baseName.length - 4);
+      zipFileName = '$stem.ZIP';
+    } else {
+      // Bare stem token (no extension)
+      stem = baseName;
+      zipFileName = '$stem.ZIP';
+    }
+
+    if (stem.isEmpty ||
+        stem.contains('..') ||
+        !_safeStemPattern.hasMatch(stem)) {
+      return null;
+    }
+
+    return (stem: stem, zipFileName: zipFileName);
+  }
+}
+
+class _HeaderMapping {
+  final int fileIdx;
+  final int? categoryIdx;
+  final int? versionIdx;
+  final int? displayNameIdx;
+
+  const _HeaderMapping({
+    required this.fileIdx,
+    this.categoryIdx,
+    this.versionIdx,
+    this.displayNameIdx,
+  });
+}
+
