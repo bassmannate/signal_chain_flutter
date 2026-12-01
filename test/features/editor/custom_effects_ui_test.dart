@@ -1272,7 +1272,7 @@ void main() {
             '/memory/Documents/SignalChainExports/SHMR_PLT.ZD2': shmrZd2,
             '/memory/Documents/SignalChainExports/shmr_plt.zic': shmrZic,
             '/memory/Documents/SignalChainExports/SOLO_FX.ZD2': soloZd2,
-            '/memory/Documents/SignalChainExports/SOLO_FX.ZIP': soloZicZip,
+            '/memory/Documents/SignalChainExports/SOLO_ICON.ZIP': soloZicZip,
           },
         );
 
@@ -1380,7 +1380,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('attach_zic_banner')), findsOneWidget);
-        final attachSoloZip = find.byKey(const Key('zic_attach_single_SOLO_FX.ZIP'));
+        final attachSoloZip = find.byKey(const Key('zic_attach_single_SOLO_ICON.ZIP'));
         await tester.ensureVisible(attachSoloZip);
         await tester.tap(attachSoloZip);
         await tester.pumpAndSettle();
@@ -1480,6 +1480,163 @@ void main() {
         expect(
           find.textContaining('rollback was not performed'),
           findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'auto-pairs companion .ZIC from sibling ../zic/ on .ZD2 import and batch-matches NO ZIC entries via Match .ZIC Folder',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+
+        final shmrZd2 = _makeZd2Bytes(
+          effectId: 0x040009C1,
+          name: 'SHMR PLT',
+          version: '1.00',
+        );
+        final tapeZd2 = _makeZd2Bytes(
+          effectId: 0x040009C2,
+          name: 'TAPE DLY',
+          version: '1.00',
+        );
+        final fuzzZd2 = _makeZd2Bytes(
+          effectId: 0x040009C3,
+          name: 'FUZZ BOX',
+          version: '1.00',
+        );
+        final shmrZic = Uint8List.fromList([0x5A, 0x49, 0x43, 0x11, 0x22]);
+        final tapeZic = Uint8List.fromList([0x5A, 0x49, 0x43, 0x33, 0x44]);
+        final fuzzZicZip = SimpleZipReader.buildZip({
+          'EffectIcon/ZIC/fuzz_box.zic': Uint8List.fromList([0x5A, 0x49, 0x43, 0x55, 0x66]),
+        });
+        final existingShmrZic = Uint8List.fromList([0x5A, 0x49, 0x43, 0xAA, 0xBB]);
+
+        final fs = InMemoryImportFileSystem(
+          initialFiles: {
+            '/zoom_effects/ms70cdr_plus/zd2/SHMR_PLT.ZD2': shmrZd2,
+            '/zoom_effects/ms70cdr_plus/zic/shmr_plt.zic': shmrZic,
+            '/zoom_effects/ms70cdr_plus/zic/TAPE_DLY.ZIC': tapeZic,
+            '/zoom_effects/ms70cdr_plus/zic/FUZZ_BOX.ZIP': fuzzZicZip,
+          },
+        );
+
+        // Pre-seed TAPE DLY and FUZZ BOX as NO ZIC entries, plus an already-paired entry
+        final tapeParsed = Zd2Parser.parse(tapeZd2, sourceFilename: 'TAPE_DLY.ZD2');
+        final fuzzParsed = Zd2Parser.parse(fuzzZd2, sourceFilename: 'FUZZ_BOX.ZD2');
+        final tapeEntry = CustomEffectEntry.fromParsedZd2(tapeParsed);
+        final fuzzEntry = CustomEffectEntry.fromParsedZd2(fuzzParsed);
+        await h.customRepo.upsert(tapeEntry, rawBytes: tapeZd2);
+        await h.customRepo.upsert(fuzzEntry, rawBytes: fuzzZd2);
+        EffectCatalogRegistry.registerCustomEffect(
+          tapeEntry.toEffectDefinition(),
+          generation: tapeEntry.generation,
+        );
+        EffectCatalogRegistry.registerCustomEffect(
+          fuzzEntry.toEffectDefinition(),
+          generation: fuzzEntry.generation,
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+                fileSystemOverride: fs,
+                initialDirectoryOverride: '/zoom_effects/ms70cdr_plus/zd2',
+                initialTabIndex: 1,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Import SHMR_PLT.ZD2 from zd2/ -> auto-pairs shmr_plt.zic from sibling ../zic/
+        await tester.tap(find.byKey(const Key('custom_effects_import_button')));
+        await tester.pumpAndSettle();
+
+        final importShmrBtn = find.byKey(const Key('zd2_import_single_SHMR_PLT.ZD2'));
+        await tester.ensureVisible(importShmrBtn);
+        await tester.tap(importShmrBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Imported SHMR_PLT (auto-paired SHMR_PLT.ZIC)'),
+          findsOneWidget,
+        );
+        expect(
+          await h.customRepo.loadZic(
+            '0x040009C1',
+            generationTag: DeviceGeneration.zoomMsPlus.name,
+          ),
+          equals(shmrZic),
+        );
+
+        // Overwrite SHMR_PLT's stored ZIC with sentinel bytes to verify Match Folder
+        // does NOT overwrite already-paired entries.
+        await h.customRepo.saveZic(
+          '0x040009C1',
+          existingShmrZic,
+          generationTag: DeviceGeneration.zoomMsPlus.name,
+        );
+
+        // 2. Click "Match .ZIC Folder...", navigate up to ms70cdr_plus -> zic/, and match!
+        final matchFolderBtn = find.byKey(
+          const Key('custom_effects_match_zic_folder_button'),
+        );
+        await tester.ensureVisible(matchFolderBtn);
+        await tester.tap(matchFolderBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('match_zic_folder_banner')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('zd2_up_dir_button')));
+        await tester.pumpAndSettle();
+        final zicDirTile = find.byKey(const Key('zd2_dir_zic'));
+        await tester.ensureVisible(zicDirTile);
+        await tester.tap(zicDirTile);
+        await tester.pumpAndSettle();
+
+        final confirmMatchBtn = find.byKey(
+          const Key('confirm_match_zic_folder_button'),
+        );
+        await tester.ensureVisible(confirmMatchBtn);
+        await tester.tap(confirmMatchBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Paired 2 icons from zic/'), findsOneWidget);
+        expect(
+          await h.customRepo.loadZic(
+            '0x040009C2',
+            generationTag: DeviceGeneration.zoomMsPlus.name,
+          ),
+          equals(tapeZic),
+        );
+        expect(
+          await h.customRepo.loadZic(
+            '0x040009C3',
+            generationTag: DeviceGeneration.zoomMsPlus.name,
+          ),
+          equals(Uint8List.fromList([0x5A, 0x49, 0x43, 0x55, 0x66])),
+        );
+        // Already-paired SHMR_PLT was NOT overwritten!
+        expect(
+          await h.customRepo.loadZic(
+            '0x040009C1',
+            generationTag: DeviceGeneration.zoomMsPlus.name,
+          ),
+          equals(existingShmrZic),
         );
       },
     );

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/import/import_file_system.dart';
 import '../../core/import/simple_zip_reader.dart';
+import '../../core/import/zic_companion_finder.dart';
 import '../../core/storage/custom_effect_repository.dart';
 import '../../core/storage/flst_backup_repository.dart';
 import '../../core/zd2/flst_seq_parser.dart';
@@ -146,9 +147,10 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   DeviceConnectionController get _connection =>
       widget.editorController.connectionController;
 
-  // Embedded file picker state (shared by Local Library import, .ZIC attach, and Pedal Onboard install)
+  // Embedded file picker state (shared by Local Library import, .ZIC attach, Match .ZIC Folder, and Pedal Onboard install)
   bool _showLocalFilePicker = false;
   bool _showOnboardFilePicker = false;
+  bool _matchingZicFolderMode = false;
   CustomEffectEntry? _attachingZicTarget;
   bool _isBusy = false;
   bool _filterZd2Only = true;
@@ -163,6 +165,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   Map<String, CustomEffectEntry> _persistedByStorageKey = const {};
   Map<String, bool> _hasBinaryByStorageKey = const {};
   Map<String, bool> _hasZicByStorageKey = const {};
+  String? _importSummaryMessage;
   List<_Zd2ImportOutcome> _importOutcomes = const [];
   CustomEffectEntry? _lastRemovedEntry;
   Uint8List? _lastRemovedBinaryBytes;
@@ -234,6 +237,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       _activeTab = tab;
       _showLocalFilePicker = false;
       _showOnboardFilePicker = false;
+      _matchingZicFolderMode = false;
       _attachingZicTarget = null;
     });
     if (tab == _CustomEffectsTab.backups) {
@@ -249,6 +253,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     }
     setState(() {
       _isBusy = true;
+      _importSummaryMessage = null;
       _importOutcomes = const [];
       _lastRemovedEntry = null;
       _operationSuccessBanner = null;
@@ -383,15 +388,27 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
 
   Set<String>? _activeAllowedExtensions() {
     if (!_filterZd2Only) return null;
-    if (_attachingZicTarget != null) return _zicOnlyExtensions;
+    if (_attachingZicTarget != null || _matchingZicFolderMode) {
+      return _zicOnlyExtensions;
+    }
     if (_showOnboardFilePicker) return _onboardInstallExtensions;
     return _localImportExtensions;
   }
 
+  bool _entryHasZic(CustomEffectEntry entry) {
+    final hasZicBinary = _hasZicByStorageKey[entry.storageKey] ?? false;
+    return hasZicBinary || entry.hasZic;
+  }
+
+  int get _unpairedZicEntryCount =>
+      _entries.where((e) => !_entryHasZic(e)).length;
+
   Future<void> _toggleFilePicker({required bool forPedalInstall}) async {
     final currentlyShown = forPedalInstall
         ? _showOnboardFilePicker
-        : (_showLocalFilePicker && _attachingZicTarget == null);
+        : (_showLocalFilePicker &&
+            _attachingZicTarget == null &&
+            !_matchingZicFolderMode);
     if (currentlyShown) {
       setState(() {
         if (forPedalInstall) {
@@ -399,6 +416,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         } else {
           _showLocalFilePicker = false;
         }
+        _matchingZicFolderMode = false;
         _attachingZicTarget = null;
       });
       return;
@@ -406,6 +424,28 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     setState(() {
       _showOnboardFilePicker = forPedalInstall;
       _showLocalFilePicker = !forPedalInstall;
+      _matchingZicFolderMode = false;
+      _attachingZicTarget = null;
+      _isBusy = true;
+      _fsError = null;
+    });
+    await _openFileBrowserRoot();
+  }
+
+  Future<void> _toggleMatchZicFolderPicker() async {
+    if (_showLocalFilePicker && _matchingZicFolderMode) {
+      setState(() {
+        _showLocalFilePicker = false;
+        _matchingZicFolderMode = false;
+        _attachingZicTarget = null;
+      });
+      return;
+    }
+    setState(() {
+      _activeTab = _CustomEffectsTab.localLibrary;
+      _showOnboardFilePicker = false;
+      _showLocalFilePicker = true;
+      _matchingZicFolderMode = true;
       _attachingZicTarget = null;
       _isBusy = true;
       _fsError = null;
@@ -418,6 +458,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       _activeTab = _CustomEffectsTab.localLibrary;
       _showOnboardFilePicker = false;
       _showLocalFilePicker = true;
+      _matchingZicFolderMode = false;
       _attachingZicTarget = entry;
       _isBusy = true;
       _fsError = null;
@@ -514,6 +555,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     final filename = ImportFileSystem.baseName(path);
     setState(() {
       _isBusy = true;
+      _importSummaryMessage = null;
       _importOutcomes = const [];
     });
 
@@ -593,10 +635,85 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     }
   }
 
+  Future<void> _matchCurrentZicFolder() async {
+    if (_currentDir.isEmpty) return;
+    final dirPath = _currentDir;
+    setState(() {
+      _isBusy = true;
+      _importSummaryMessage = null;
+      _importOutcomes = const [];
+      _lastRemovedEntry = null;
+      _lastRemovedBinaryBytes = null;
+      _lastRemovedZicBytes = null;
+    });
+
+    final log = widget.editorController.diagnosticsLog;
+    try {
+      final repo = _repository;
+      final currentEntries = repo != null ? await repo.loadAll() : _entries;
+      final result = await ZicCompanionFinder.matchDirectoryToEntries(
+        fileSystem: _fileSystem,
+        directoryPath: dirPath,
+        entries: currentEntries,
+        isAlreadyPaired: _entryHasZic,
+      );
+
+      final outcomes = <_Zd2ImportOutcome>[];
+      for (final pair in result.matchedPairs) {
+        final updated = pair.entry.copyWith(
+          zicFilename: pair.pairedZicFilename,
+          zicPath: 'binaries/${pair.entry.sanitizedBinaryKey}.ZIC',
+        );
+        if (repo != null) {
+          await repo.upsert(updated, zicBytes: pair.match.bytes);
+        }
+        log.info(
+          'CustomEffects',
+          'Folder-matched icon "${pair.match.sourceFilename}" as "${pair.pairedZicFilename}" '
+              'to "${pair.entry.name}" (${pair.entry.effectId})',
+        );
+        outcomes.add(_Zd2ImportOutcome(
+          filename: pair.pairedZicFilename,
+          success: true,
+          message: 'Paired to "${pair.entry.name}" (${pair.entry.effectId})',
+        ));
+      }
+
+      await _loadEntries();
+      if (!mounted) return;
+      final summary = result.formatSummary();
+      setState(() {
+        _isBusy = false;
+        _matchingZicFolderMode = false;
+        _showLocalFilePicker = false;
+        _importSummaryMessage = summary;
+        _importOutcomes = outcomes;
+      });
+    } catch (e) {
+      log.error(
+        'CustomEffects',
+        'Failed to scan "$dirPath" for .ZIC icons: $e',
+      );
+      if (!mounted) return;
+      setState(() {
+        _isBusy = false;
+        _importSummaryMessage = null;
+        _importOutcomes = [
+          _Zd2ImportOutcome(
+            filename: ImportFileSystem.baseName(dirPath),
+            success: false,
+            message: 'Failed to scan folder: $e',
+          ),
+        ];
+      });
+    }
+  }
+
   Future<void> _importFiles(List<String> paths) async {
     if (paths.isEmpty) return;
     setState(() {
       _isBusy = true;
+      _importSummaryMessage = null;
       _importOutcomes = const [];
       _lastRemovedEntry = null;
       _lastRemovedBinaryBytes = null;
@@ -605,10 +722,15 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
 
     final outcomes = <_Zd2ImportOutcome>[];
     bool anyImported = false;
+    int importedZd2Count = 0;
+    int autoPairedZicCount = 0;
+    String? singleImportedStem;
+    String? singleAutoPairedZic;
     final log = widget.editorController.diagnosticsLog;
 
     // 1. Collect all .ZD2 and .ZIC payloads (expanding .ZIP archives cleanly).
-    final zd2Candidates = <({String filename, Uint8List bytes})>[];
+    final zd2Candidates =
+        <({String filename, String sourcePath, Uint8List bytes})>[];
     final zicByLowerStem = <String, ({String filename, Uint8List bytes})>{};
 
     for (final path in paths) {
@@ -622,7 +744,11 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           for (final item in extracted) {
             final itemLower = item.baseName.toLowerCase();
             if (itemLower.endsWith('.zd2')) {
-              zd2Candidates.add((filename: item.baseName, bytes: item.bytes));
+              zd2Candidates.add((
+                filename: item.baseName,
+                sourcePath: path,
+                bytes: item.bytes,
+              ));
               foundInZip++;
             } else if (itemLower.endsWith('.zic') && item.bytes.isNotEmpty) {
               final stem = CustomEffectEntry.extractStem(item.baseName)
@@ -657,7 +783,11 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
             }
           }
         } else {
-          zd2Candidates.add((filename: filename, bytes: bytes));
+          zd2Candidates.add((
+            filename: filename,
+            sourcePath: path,
+            bytes: bytes,
+          ));
         }
       } on SimpleZipException catch (e) {
         log.error('CustomEffects', 'Failed to read archive "$filename": ${e.message}');
@@ -677,6 +807,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     }
 
     // 2. Import .ZD2 files, pairing any matching .ZIC by case-insensitive stem
+    //    (explicitly selected/bundled first, then automatic sibling/adjacent lookup)
     //    while preserving the .ZD2's exact base stem for the pedal filename.
     final consumedZicStems = <String>{};
     for (final candidate in zd2Candidates) {
@@ -691,11 +822,22 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           );
         }
 
-        final lowerStem = CustomEffectEntry.extractStem(filename).toLowerCase();
+        final exactStem = CustomEffectEntry.extractStem(filename);
+        final lowerStem = exactStem.toLowerCase();
         final matchedZic = zicByLowerStem[lowerStem];
+        ZicCompanionMatch? autoMatchedZic;
+        if (matchedZic == null) {
+          autoMatchedZic = await ZicCompanionFinder.findCompanionForZd2(
+            fileSystem: _fileSystem,
+            zd2SourcePath: candidate.sourcePath,
+            zd2Filename: filename,
+          );
+        }
+
         var entry = CustomEffectEntry.fromParsedZd2(parsed);
 
         Uint8List? zicBytesToSave;
+        bool wasAutoPaired = false;
         if (matchedZic != null) {
           consumedZicStems.add(lowerStem);
           final pairedZicFilename = CustomEffectEntry.deriveZicFilename(filename);
@@ -704,6 +846,15 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
             zicPath: 'binaries/${entry.sanitizedBinaryKey}.ZIC',
           );
           zicBytesToSave = matchedZic.bytes;
+        } else if (autoMatchedZic != null) {
+          final pairedZicFilename = CustomEffectEntry.deriveZicFilename(filename);
+          entry = entry.copyWith(
+            zicFilename: pairedZicFilename,
+            zicPath: 'binaries/${entry.sanitizedBinaryKey}.ZIC',
+          );
+          zicBytesToSave = autoMatchedZic.bytes;
+          wasAutoPaired = true;
+          autoPairedZicCount++;
         } else {
           final existing = _persistedByStorageKey[entry.storageKey];
           if (existing != null && existing.hasZic) {
@@ -726,9 +877,13 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           generation: entry.generation,
         );
         anyImported = true;
-        final zicNote = zicBytesToSave != null
-            ? ' + ${entry.zicFilename}'
-            : '';
+        importedZd2Count++;
+        singleImportedStem = exactStem;
+        singleAutoPairedZic = wasAutoPaired ? entry.zicFilename : null;
+
+        final zicNote = wasAutoPaired
+            ? ' (auto-paired ${entry.zicFilename})'
+            : (zicBytesToSave != null ? ' + ${entry.zicFilename}' : '');
         log.info(
           'CustomEffects',
           'Imported "$filename"$zicNote -> "${entry.name}" (${entry.effectId}, ${entry.parameters.length} params)',
@@ -736,8 +891,9 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         outcomes.add(_Zd2ImportOutcome(
           filename: filename,
           success: true,
-          message:
-              'Imported "${entry.name}" (${entry.effectId}, ${entry.parameters.length} params)$zicNote',
+          message: wasAutoPaired
+              ? 'Imported $exactStem (auto-paired ${entry.zicFilename})'
+              : 'Imported "${entry.name}" (${entry.effectId}, ${entry.parameters.length} params)$zicNote',
         ));
       } on Zd2ParseException catch (e) {
         log.error(
@@ -819,11 +975,28 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       widget.editorController.refreshEffectDefinitionsFromCatalog();
     }
 
+    String? summaryMessage;
+    if (importedZd2Count == 1 && singleImportedStem != null) {
+      if (singleAutoPairedZic != null) {
+        summaryMessage =
+            'Imported $singleImportedStem (auto-paired $singleAutoPairedZic)';
+      }
+    } else if (importedZd2Count > 1) {
+      if (autoPairedZicCount > 0) {
+        final iconWord = autoPairedZicCount == 1 ? 'icon' : 'icons';
+        summaryMessage =
+            'Imported $importedZd2Count effects ($autoPairedZicCount $iconWord auto-paired)';
+      } else {
+        summaryMessage = 'Imported $importedZd2Count effects';
+      }
+    }
+
     await _loadEntries();
     if (!mounted) return;
     setState(() {
       _isBusy = false;
       _selectedFilePaths.clear();
+      _importSummaryMessage = summaryMessage;
       _importOutcomes = outcomes;
     });
   }
@@ -857,6 +1030,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       _lastRemovedEntry = entry;
       _lastRemovedBinaryBytes = priorBinary;
       _lastRemovedZicBytes = priorZic;
+      _importSummaryMessage = null;
       _importOutcomes = const [];
     });
   }
@@ -925,29 +1099,16 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
             break;
           }
         }
-      } else {
-        // Check for a matching sibling <STEM>.ZIC in the same directory.
-        final parent = await _fileSystem.parentDirectory(path);
-        if (parent != null) {
-          final targetStem =
-              CustomEffectEntry.extractStem(zd2Filename).toLowerCase();
-          try {
-            final siblings = await _fileSystem.listDirectory(
-              parent,
-              allowedExtensions: const {'.zic'},
-            );
-            for (final sib in siblings) {
-              if (!sib.isDirectory &&
-                  CustomEffectEntry.extractStem(sib.name).toLowerCase() ==
-                      targetStem) {
-                final candidate = await _fileSystem.readFileBytes(sib.path);
-                if (candidate.isNotEmpty) {
-                  zicBytes = candidate;
-                }
-                break;
-              }
-            }
-          } catch (_) {}
+      }
+
+      if (zicBytes == null) {
+        final companion = await ZicCompanionFinder.findCompanionForZd2(
+          fileSystem: _fileSystem,
+          zd2SourcePath: path,
+          zd2Filename: zd2Filename,
+        );
+        if (companion != null) {
+          zicBytes = companion.bytes;
         }
       }
 
@@ -2907,6 +3068,14 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     required bool isMutatingDisabled,
     required bool isShort,
   }) {
+    final unpairedCount = _unpairedZicEntryCount;
+    final bool canMatchFolder = !isMutatingDisabled && unpairedCount > 0;
+    final String matchFolderTooltip = _entries.isEmpty
+        ? 'Import .ZD2 effects first to match companion .ZIC icons'
+        : (unpairedCount == 0
+            ? 'All local effects already have a .ZIC icon attached'
+            : 'Scan a folder of .ZIC / .ZIP icons to pair with $unpairedCount unmatched effect(s)');
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2917,30 +3086,74 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           crossAxisAlignment: WrapCrossAlignment.center,
           alignment: WrapAlignment.spaceBetween,
           children: [
-            ElevatedButton.icon(
-              key: const Key('custom_effects_import_button'),
-              icon: Icon(
-                _showLocalFilePicker && _attachingZicTarget == null
-                    ? Icons.folder_off_outlined
-                    : Icons.file_upload_outlined,
-                size: 16,
-              ),
-              label: Text(
-                _showLocalFilePicker && _attachingZicTarget == null
-                    ? 'Hide File Browser'
-                    : 'Import .ZD2 / .ZIC / .ZIP...',
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: StudioTheme.colorCustom,
-                foregroundColor: Colors.black,
-                textStyle: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ElevatedButton.icon(
+                  key: const Key('custom_effects_import_button'),
+                  icon: Icon(
+                    _showLocalFilePicker &&
+                            _attachingZicTarget == null &&
+                            !_matchingZicFolderMode
+                        ? Icons.folder_off_outlined
+                        : Icons.file_upload_outlined,
+                    size: 16,
+                  ),
+                  label: Text(
+                    _showLocalFilePicker &&
+                            _attachingZicTarget == null &&
+                            !_matchingZicFolderMode
+                        ? 'Hide File Browser'
+                        : 'Import .ZD2 / .ZIC / .ZIP...',
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: StudioTheme.colorCustom,
+                    foregroundColor: Colors.black,
+                    textStyle: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: isMutatingDisabled
+                      ? null
+                      : () => _toggleFilePicker(forPedalInstall: false),
                 ),
-              ),
-              onPressed: isMutatingDisabled
-                  ? null
-                  : () => _toggleFilePicker(forPedalInstall: false),
+                Tooltip(
+                  message: matchFolderTooltip,
+                  child: OutlinedButton.icon(
+                    key: const Key('custom_effects_match_zic_folder_button'),
+                    icon: Icon(
+                      _showLocalFilePicker && _matchingZicFolderMode
+                          ? Icons.folder_off_outlined
+                          : Icons.folder_special_outlined,
+                      size: 15,
+                    ),
+                    label: Text(
+                      _showLocalFilePicker && _matchingZicFolderMode
+                          ? 'Cancel Folder Match'
+                          : 'Match .ZIC Folder...',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: StudioTheme.colorModulation,
+                      side: BorderSide(
+                        color: canMatchFolder ||
+                                (_showLocalFilePicker && _matchingZicFolderMode)
+                            ? StudioTheme.colorModulation
+                            : StudioTheme.surfaceBorder,
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    onPressed: (_showLocalFilePicker && _matchingZicFolderMode)
+                        ? _toggleMatchZicFolderPicker
+                        : (canMatchFolder ? _toggleMatchZicFolderPicker : null),
+                  ),
+                ),
+              ],
             ),
             const Text(
               'Zoom .ZD2 + .ZIC / .ZIP',
@@ -2958,7 +3171,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           ),
         ],
 
-        if (_importOutcomes.isNotEmpty) ...[
+        if (_importSummaryMessage != null || _importOutcomes.isNotEmpty) ...[
           const SizedBox(height: 10),
           _buildImportOutcomesBanner(),
         ],
@@ -3345,6 +3558,8 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     required bool isMutatingDisabled,
   }) {
     final attachTarget = installToPedalMode ? null : _attachingZicTarget;
+    final matchFolderMode =
+        !installToPedalMode && attachTarget == null && _matchingZicFolderMode;
     final fileEntries = _dirEntries.where((e) => !e.isDirectory).toList();
     final allSelected = fileEntries.isNotEmpty &&
         fileEntries.every((e) => _selectedFilePaths.contains(e.path));
@@ -3352,7 +3567,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     final String filterChipLabel;
     if (!_filterZd2Only) {
       filterChipLabel = 'All files';
-    } else if (attachTarget != null) {
+    } else if (attachTarget != null || matchFolderMode) {
       filterChipLabel = '.ZIC / .ZIP';
     } else if (installToPedalMode) {
       filterChipLabel = '.ZD2 / .ZIP';
@@ -3367,7 +3582,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         color: StudioTheme.surface,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: (attachTarget != null
+          color: ((attachTarget != null || matchFolderMode)
                   ? StudioTheme.colorModulation
                   : StudioTheme.colorCustom)
               .withValues(alpha: 0.55),
@@ -3376,6 +3591,58 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (matchFolderMode) ...[
+            Container(
+              key: const Key('match_zic_folder_banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: StudioTheme.colorModulation.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: StudioTheme.colorModulation.withValues(alpha: 0.6),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.folder_special_outlined,
+                    size: 15,
+                    color: StudioTheme.colorModulation,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Browse to a .ZIC folder and tap "Match This Folder" to pair icons to $_unpairedZicEntryCount unmatched effect(s).',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('cancel_match_zic_folder_button'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _matchingZicFolderMode = false;
+                        _showLocalFilePicker = false;
+                      });
+                    },
+                    child: const Text(
+                      'Cancel',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
           if (attachTarget != null) ...[
             Container(
               key: const Key('attach_zic_banner'),
@@ -3509,8 +3776,31 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                   }
                 },
               ),
+              if (matchFolderMode) ...[
+                ElevatedButton.icon(
+                  key: const Key('confirm_match_zic_folder_button'),
+                  icon: const Icon(Icons.auto_fix_high, size: 14),
+                  label: const Text(
+                    'Match This Folder',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: StudioTheme.colorModulation,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: isMutatingDisabled || _currentDir.isEmpty
+                      ? null
+                      : _matchCurrentZicFolder,
+                ),
+              ],
               if (!installToPedalMode &&
                   attachTarget == null &&
+                  !matchFolderMode &&
                   fileEntries.isNotEmpty) ...[
                 TextButton(
                   key: const Key('zd2_select_all_button'),
@@ -3582,7 +3872,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                       : _dirEntries.isEmpty
                           ? Center(
                               child: Text(
-                                attachTarget != null
+                                (attachTarget != null || matchFolderMode)
                                     ? 'No .ZIC or .ZIP files found in this folder'
                                     : 'No matching files found in this folder',
                                 style: const TextStyle(
@@ -3621,6 +3911,28 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                                     onTap: isMutatingDisabled
                                         ? null
                                         : () => _navigateTo(entry.path),
+                                  );
+                                }
+
+                                if (matchFolderMode) {
+                                  return ListTile(
+                                    key: Key('zic_folder_preview_${entry.name}'),
+                                    dense: true,
+                                    visualDensity: VisualDensity.compact,
+                                    leading: const Icon(
+                                      Icons.image_outlined,
+                                      size: 16,
+                                      color: StudioTheme.colorModulation,
+                                    ),
+                                    title: Text(
+                                      entry.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.white70,
+                                      ),
+                                    ),
                                   );
                                 }
 
@@ -3766,6 +4078,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   }
 
   Widget _buildImportOutcomesBanner() {
+    final summary = _importSummaryMessage;
     return Container(
       key: const Key('zd2_import_outcomes'),
       padding: const EdgeInsets.all(8),
@@ -3776,29 +4089,63 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: _importOutcomes.map((o) {
-          final color = o.success ? StudioTheme.colorDynamics : Colors.redAccent;
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  o.success ? Icons.check_circle_outline : Icons.error_outline,
-                  size: 15,
-                  color: color,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '${o.filename}: ${o.message}',
-                    style: TextStyle(fontSize: 11.5, color: color),
+        children: [
+          if (summary != null) ...[
+            Padding(
+              padding: EdgeInsets.only(
+                bottom: _importOutcomes.isNotEmpty ? 4 : 0,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.check_circle_outline,
+                    size: 15,
+                    color: StudioTheme.colorDynamics,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      summary,
+                      key: const Key('zd2_import_summary_text'),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: StudioTheme.colorDynamics,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          );
-        }).toList(),
+          ],
+          ..._importOutcomes.map((o) {
+            final color =
+                o.success ? StudioTheme.colorDynamics : Colors.redAccent;
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    o.success
+                        ? Icons.check_circle_outline
+                        : Icons.error_outline,
+                    size: 15,
+                    color: color,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${o.filename}: ${o.message}',
+                      style: TextStyle(fontSize: 11.5, color: color),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
       ),
     );
   }

@@ -22,10 +22,12 @@
   * Updated pre-write compatibility/safety rejection dialogs and error messages to calm, clear, factual copy (`ZoomEffectSafetyException.isPreWriteRejection` omits rollback-failure warnings when nothing was written).
   * Silenced harmless `60 09` commit timeout `WARN` logs in `ZoomFileTransferService.uploadFile` when transfer and read-back verification succeed.
   * Switched backup filename prefixes across `backups/flst_seq`, `backups/zd2`, and `backups/zic` to derive from the active connected `DeviceFamily` (e.g., `MS_60B_PLUS`) instead of `FLST_SEQ.ZT2` header text (`BLANK_ZD2`).
+  * Added automatic sibling & adjacent-folder `.ZIC` companion lookup (`lib/core/import/zic_companion_finder.dart`) during `.ZD2` / `.ZIP` import (priority: `./` -> `./zic` / `./ZIC` -> `../zic` / `../ZIC` -> `../EffectIcon/ZIC` / `../../EffectIcon/ZIC`) with graceful degradation on restricted paths and concise import summaries (e.g., `"Imported SHMR_PLT (auto-paired SHMR_PLT.ZIC)"`).
+  * Added a one-click **Match `.ZIC` Folder...** bulk action in `CustomEffectsDialog` to scan any directory of `.ZIC` / `.ZIP` icons and pair them to all matching `NO ZIC` library entries without overwriting already-paired entries, preserving multi-file `.ZIC` import as fallback.
 - [x] **Automated Verification:**
-  * Added unit & widget tests across `test/core/storage/custom_effect_repository_test.dart`, `test/core/storage/flst_backup_repository_test.dart`, `test/core/import/simple_zip_reader_test.dart`, `test/protocols/zoom_file_transfer_service_test.dart`, `test/protocols/zoom_onboard_effect_manager_test.dart`, and `test/features/editor/custom_effects_ui_test.dart`.
+  * Added unit & widget tests across `test/core/import/zic_companion_finder_test.dart`, `test/core/storage/custom_effect_repository_test.dart`, `test/core/storage/flst_backup_repository_test.dart`, `test/core/import/simple_zip_reader_test.dart`, `test/protocols/zoom_file_transfer_service_test.dart`, `test/protocols/zoom_onboard_effect_manager_test.dart`, and `test/features/editor/custom_effects_ui_test.dart`.
   * `flutter analyze --no-pub`: **0 issues found**.
-  * `flutter test --no-pub`: **572 passing tests** (0 failures).
+  * `flutter test --no-pub`: **580 passing tests** (0 failures).
 
 ---
 
