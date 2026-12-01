@@ -232,6 +232,19 @@ class Zd2Parser {
     return _pedalFilenamePattern.hasMatch(filename);
   }
 
+  /// Derives the companion `.ZIC` pedal filename from [zd2Filename], preserving
+  /// the `.ZD2`'s exact base stem (e.g., `'SHMR_PLT.ZD2'` -> `'SHMR_PLT.ZIC'`).
+  static String deriveCompanionZicFilename(String zd2Filename) {
+    final normalized = zd2Filename.replaceAll('\\', '/').trim();
+    final slashIdx = normalized.lastIndexOf('/');
+    final base =
+        slashIdx == -1 ? normalized : normalized.substring(slashIdx + 1);
+    final dotIdx = base.lastIndexOf('.');
+    final stem = dotIdx <= 0 ? base : base.substring(0, dotIdx);
+    if (stem.isEmpty) return '';
+    return '$stem.ZIC';
+  }
+
   /// Returns true when [effect] can be installed/used on [targetGeneration].
   ///
   /// Only Zoom `0x6E` hardware generations (`zoomMsPlus` and `zoomFour`) support
@@ -489,7 +502,7 @@ class Zd2Parser {
       }
     }
 
-    final generation = _inferGeneration(targetMask);
+    final generation = inferGenerationFromTargetMask(targetMask);
     final crcValidation = validateChecksum(bytes, sectionsEndOffset: cursor);
 
     return ParsedZd2Effect(
@@ -544,7 +557,10 @@ class Zd2Parser {
     return true;
   }
 
-  static DeviceGeneration? _inferGeneration(int targetMask) {
+  /// Infers the Zoom [DeviceGeneration] from a `.ZD2` header `targetMask`
+  /// (`0x00000380` = MS+, `0x0000000F` = Zoom Four), or returns `null` when
+  /// unknown, zero, or conflicting.
+  static DeviceGeneration? inferGenerationFromTargetMask(int targetMask) {
     final hasMsPlus = (targetMask & _zoomMsPlusTargetMask) != 0;
     final hasFour = (targetMask & _zoomFourTargetMask) != 0;
 

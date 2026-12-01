@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:signal_chain_flutter/core/storage/app_storage_paths.dart';
 import 'package:signal_chain_flutter/core/storage/file_system_flst_backup_repository.dart';
 import 'package:signal_chain_flutter/core/storage/flst_backup_repository.dart';
+import 'package:signal_chain_flutter/models/device_family.dart';
 
 void main() {
   group('AppStoragePaths.flstBackupsDir & FlstBackupRepository', () {
@@ -20,7 +21,7 @@ void main() {
       }
     });
 
-    test('AppStoragePaths resolves <storageRoot>/backups/flst_seq and <storageRoot>/backups/zd2', () {
+    test('AppStoragePaths resolves <storageRoot>/backups/flst_seq, backups/zd2, and backups/zic', () {
       final sep = Platform.pathSeparator;
       final paths = AppStoragePaths.fromRoot(tempRoot);
       expect(
@@ -30,6 +31,37 @@ void main() {
       expect(
         paths.zd2BackupsDir.path,
         equals('${tempRoot.path}${sep}backups${sep}zd2'),
+      );
+      expect(
+        paths.zicBackupsDir.path,
+        equals('${tempRoot.path}${sep}backups${sep}zic'),
+      );
+    });
+
+    test('modelNameForDeviceFamily maps active device families to concise backup identifiers', () {
+      expect(
+        FlstBackupRepository.sanitizeModelName(
+          FlstBackupRepository.modelNameForDeviceFamily(DeviceFamily.zoomMs60bPlus),
+        ),
+        equals('MS_60B_PLUS'),
+      );
+      expect(
+        FlstBackupRepository.sanitizeModelName(
+          FlstBackupRepository.modelNameForDeviceFamily(DeviceFamily.zoomMs50gPlus),
+        ),
+        equals('MS_50G_PLUS'),
+      );
+      expect(
+        FlstBackupRepository.sanitizeModelName(
+          FlstBackupRepository.modelNameForDeviceFamily(DeviceFamily.zoomMs70cdrPlus),
+        ),
+        equals('MS_70CDR_PLUS'),
+      );
+      expect(
+        FlstBackupRepository.sanitizeModelName(
+          FlstBackupRepository.modelNameForDeviceFamily(DeviceFamily.zoomB1xFour),
+        ),
+        equals('B1X_FOUR'),
       );
     });
 
@@ -249,6 +281,59 @@ void main() {
         );
         expect((await repo.listZd2Backups()).length, equals(2));
         expect(await Directory('${tempRoot.path}/backups').exists(), isFalse);
+      },
+    );
+
+    test(
+      'FileSystemFlstBackupRepository atomically saves, lists, filters, and loads timestamped .ZIC backups under backups/zic',
+      () async {
+        final paths = AppStoragePaths.fromRoot(tempRoot);
+        final repo = FileSystemFlstBackupRepository(
+          backupsDir: paths.flstBackupsDir,
+          zd2BackupsDir: paths.zd2BackupsDir,
+          zicBackupsDir: paths.zicBackupsDir,
+        );
+
+        expect(await repo.listZicBackups(), isEmpty);
+
+        final zicV1 = Uint8List.fromList([0x5A, 0x49, 0x43, 1, 2, 3, 4]);
+        final zicV2 = Uint8List.fromList([0x5A, 0x49, 0x43, 9, 8, 7]);
+        final ts = DateTime.utc(2026, 11, 30, 12, 0, 0, 111, 222);
+
+        final modelName = FlstBackupRepository.modelNameForDeviceFamily(
+          DeviceFamily.zoomMs60bPlus,
+        );
+        final first = await repo.saveZicBackup(
+          modelName: modelName,
+          zicFilename: 'shmr_plt.zic',
+          bytes: zicV1,
+          timestamp: ts,
+        );
+        final collision = await repo.saveZicBackup(
+          modelName: modelName,
+          zicFilename: 'SHMR_PLT.ZIC',
+          bytes: zicV2,
+          timestamp: ts,
+        );
+
+        expect(
+          first.filename,
+          equals('MS_60B_PLUS_20261130T120000_111222Z_SHMR_PLT.ZIC'),
+        );
+        expect(first.sanitizedModel, equals('MS_60B_PLUS'));
+        expect(first.originalFilename, equals('SHMR_PLT.ZIC'));
+        expect(
+          collision.filename,
+          equals('MS_60B_PLUS_20261130T120000_111222Z_2_SHMR_PLT.ZIC'),
+        );
+
+        expect(await repo.readZicBackup(first.filename), equals(zicV1));
+        expect(await repo.readZicBackup(collision.filename), equals(zicV2));
+        expect(
+          (await repo.listZicBackups(originalFilename: 'shmr_plt.zic')).length,
+          equals(2),
+        );
+        expect(await repo.readZicBackup('../SHMR_PLT.ZIC'), isNull);
       },
     );
   });

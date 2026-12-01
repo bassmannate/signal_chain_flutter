@@ -146,18 +146,32 @@ class _WriteToSlotDialogState extends State<WriteToSlotDialog> {
                   key: const Key('write_slot_generation_error_banner'),
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.14),
+                    color: StudioTheme.colorDirty.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.redAccent),
+                    border: Border.all(
+                      color: StudioTheme.colorDirty.withValues(alpha: 0.75),
+                    ),
                   ),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.block, color: Colors.redAccent, size: 18),
+                      const Icon(
+                        Icons.info_outline,
+                        color: StudioTheme.colorDirty,
+                        size: 18,
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Incompatible hardware generation: "${patch.deviceFamily.displayName}" (${patch.deviceFamily.generation.displayName}) cannot be written to ${targetFamily.displayName} (${targetFamily.generation.displayName}).',
-                          style: const TextStyle(fontSize: 12, color: Colors.redAccent),
+                          'Incompatible hardware generation: this patch targets '
+                          '${patch.deviceFamily.displayName} (${patch.deviceFamily.generation.displayName}), '
+                          'which uses a different format from the connected ${targetFamily.displayName} '
+                          '(${targetFamily.generation.displayName}). Switch to a '
+                          '${targetFamily.generation.displayName} patch to write to this pedal.',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
                     ],

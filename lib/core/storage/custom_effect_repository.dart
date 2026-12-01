@@ -13,6 +13,8 @@ class CustomEffectEntry {
   final String? version;
   final String? description;
   final String? sourceFilename;
+  final String? zicFilename;
+  final String? zicPath;
   final int groupByte;
   final String rawGroupName;
   final int targetMask;
@@ -27,6 +29,8 @@ class CustomEffectEntry {
     this.version,
     this.description,
     this.sourceFilename,
+    this.zicFilename,
+    this.zicPath,
     this.groupByte = 0,
     this.rawGroupName = '',
     this.targetMask = 0,
@@ -35,6 +39,32 @@ class CustomEffectEntry {
     this.parameters = const [],
     required this.importedAt,
   });
+
+  /// Returns true when this custom effect has a companion `.ZIC` icon metadata
+  /// reference attached.
+  bool get hasZic =>
+      (zicFilename != null && zicFilename!.trim().isNotEmpty) ||
+      (zicPath != null && zicPath!.trim().isNotEmpty);
+
+  /// Extracts the filename stem without directory prefixes or final extension
+  /// (e.g., `'dir/SHMR_PLT.ZD2'` -> `'SHMR_PLT'`).
+  static String extractStem(String filename) {
+    final normalized = filename.replaceAll('\\', '/').trim();
+    final slashIdx = normalized.lastIndexOf('/');
+    final base =
+        slashIdx == -1 ? normalized : normalized.substring(slashIdx + 1);
+    final dotIdx = base.lastIndexOf('.');
+    if (dotIdx <= 0) return base;
+    return base.substring(0, dotIdx);
+  }
+
+  /// Derives the companion `.ZIC` pedal filename from [zd2Filename], preserving
+  /// the `.ZD2`'s exact base stem (e.g., `'SHMR_PLT.ZD2'` -> `'SHMR_PLT.ZIC'`).
+  static String deriveZicFilename(String zd2Filename) {
+    final stem = extractStem(zd2Filename);
+    if (stem.isEmpty) return '';
+    return '$stem.ZIC';
+  }
 
   /// Normalizes a hex DSP ID to uppercase `'0xXXXXXXXX'` format.
   static String normalizeEffectId(String raw) {
@@ -53,6 +83,8 @@ class CustomEffectEntry {
   /// Creates a [CustomEffectEntry] from a [ParsedZd2Effect].
   factory CustomEffectEntry.fromParsedZd2(
     ParsedZd2Effect parsed, {
+    String? zicFilename,
+    String? zicPath,
     DateTime? importedAt,
   }) {
     return CustomEffectEntry(
@@ -61,6 +93,8 @@ class CustomEffectEntry {
       version: parsed.version,
       description: parsed.description,
       sourceFilename: parsed.sourceFilename,
+      zicFilename: zicFilename,
+      zicPath: zicPath,
       groupByte: parsed.groupByte,
       rawGroupName: parsed.groupName,
       targetMask: parsed.targetMask,
@@ -68,6 +102,28 @@ class CustomEffectEntry {
       dspLoad: parsed.dspLoad,
       parameters: parsed.parameters,
       importedAt: (importedAt ?? DateTime.now()).toUtc(),
+    );
+  }
+
+  /// Recomputes and verifies [generationTag] from [targetMask] (when non-zero),
+  /// returning a healed copy if stale or mismatched, or `this` if unchanged.
+  CustomEffectEntry withHealedGenerationTag() {
+    if (targetMask == 0) return this;
+    final inferred = Zd2Parser.inferGenerationFromTargetMask(targetMask);
+    final expectedTag = inferred?.name;
+    if (generationTag == expectedTag) return this;
+    final updatedKey = sanitizedBinaryKeyFor(
+      effectId,
+      generationTag: expectedTag,
+    );
+    final updatedZicPath =
+        (zicPath != null && zicPath!.trim().isNotEmpty)
+            ? 'binaries/$updatedKey.ZIC'
+            : null;
+    return copyWith(
+      generationTag: expectedTag,
+      clearGenerationTag: expectedTag == null,
+      zicPath: updatedZicPath,
     );
   }
 
@@ -143,10 +199,14 @@ class CustomEffectEntry {
     String? version,
     String? description,
     String? sourceFilename,
+    String? zicFilename,
+    String? zicPath,
+    bool clearZic = false,
     int? groupByte,
     String? rawGroupName,
     int? targetMask,
     String? generationTag,
+    bool clearGenerationTag = false,
     int? dspLoad,
     List<ParameterDescriptor>? parameters,
     DateTime? importedAt,
@@ -157,10 +217,13 @@ class CustomEffectEntry {
       version: version ?? this.version,
       description: description ?? this.description,
       sourceFilename: sourceFilename ?? this.sourceFilename,
+      zicFilename: clearZic ? null : (zicFilename ?? this.zicFilename),
+      zicPath: clearZic ? null : (zicPath ?? this.zicPath),
       groupByte: groupByte ?? this.groupByte,
       rawGroupName: rawGroupName ?? this.rawGroupName,
       targetMask: targetMask ?? this.targetMask,
-      generationTag: generationTag ?? this.generationTag,
+      generationTag:
+          clearGenerationTag ? null : (generationTag ?? this.generationTag),
       dspLoad: dspLoad ?? this.dspLoad,
       parameters: parameters ?? this.parameters,
       importedAt: importedAt ?? this.importedAt,
@@ -173,6 +236,8 @@ class CustomEffectEntry {
         if (version != null) 'version': version,
         if (description != null) 'description': description,
         if (sourceFilename != null) 'sourceFilename': sourceFilename,
+        if (zicFilename != null) 'zicFilename': zicFilename,
+        if (zicPath != null) 'zicPath': zicPath,
         'groupByte': groupByte,
         'rawGroupName': rawGroupName,
         'targetMask': targetMask,
@@ -203,6 +268,8 @@ class CustomEffectEntry {
       version: json['version'] as String?,
       description: json['description'] as String?,
       sourceFilename: json['sourceFilename'] as String?,
+      zicFilename: (json['zicFilename'] ?? json['zicFileName']) as String?,
+      zicPath: json['zicPath'] as String?,
       groupByte: (json['groupByte'] as num?)?.toInt() ?? 0,
       rawGroupName: json['rawGroupName'] as String? ?? '',
       targetMask: (json['targetMask'] as num?)?.toInt() ?? 0,
@@ -224,6 +291,8 @@ class CustomEffectEntry {
           version == other.version &&
           description == other.description &&
           sourceFilename == other.sourceFilename &&
+          zicFilename == other.zicFilename &&
+          zicPath == other.zicPath &&
           groupByte == other.groupByte &&
           rawGroupName == other.rawGroupName &&
           targetMask == other.targetMask &&
@@ -239,6 +308,8 @@ class CustomEffectEntry {
         version,
         description,
         sourceFilename,
+        zicFilename,
+        zicPath,
         groupByte,
         rawGroupName,
         targetMask,
@@ -249,18 +320,23 @@ class CustomEffectEntry {
       );
 }
 
-/// Abstract persistence interface for user-imported local `.ZD2` custom effects
-/// and their optional raw `.ZD2` binaries.
+/// Abstract persistence interface for user-imported local `.ZD2` custom effects,
+/// their optional raw `.ZD2` binaries, and companion `.ZIC` icon files.
 abstract class CustomEffectRepository {
   const CustomEffectRepository();
 
-  /// Loads all persisted [CustomEffectEntry] records.
+  /// Loads all persisted [CustomEffectEntry] records, auto-healing any stale
+  /// `generationTag` values inferred from `targetMask`.
   Future<List<CustomEffectEntry>> loadAll();
 
   /// Inserts or replaces a [CustomEffectEntry] (keyed by normalized uppercase hex
   /// `effectId` + optional generation scope), optionally persisting [rawBytes]
-  /// when provided.
-  Future<void> upsert(CustomEffectEntry entry, {Uint8List? rawBytes});
+  /// (`.ZD2`) and/or [zicBytes] (`.ZIC`) when provided.
+  Future<void> upsert(
+    CustomEffectEntry entry, {
+    Uint8List? rawBytes,
+    Uint8List? zicBytes,
+  });
 
   /// Persists raw `.ZD2` [bytes] for [effectId] (and optional [generationTag]).
   Future<void> saveBinary(
@@ -281,11 +357,30 @@ abstract class CustomEffectRepository {
   /// (optionally scoped by [generationTag]) without removing metadata.
   Future<void> deleteBinary(String effectId, {String? generationTag});
 
-  /// Deletes persisted entry/entries (and associated raw `.ZD2` binaries)
+  /// Persists companion `.ZIC` icon [bytes] for [effectId] (and optional [generationTag]).
+  Future<void> saveZic(
+    String effectId,
+    Uint8List bytes, {
+    String? generationTag,
+  });
+
+  /// Loads companion `.ZIC` icon bytes for [effectId] (and optional [generationTag]),
+  /// or returns `null` if no companion `.ZIC` is persisted.
+  Future<Uint8List?> loadZic(String effectId, {String? generationTag});
+
+  /// Returns true when companion `.ZIC` bytes are persisted for [effectId]
+  /// (and optional [generationTag]).
+  Future<bool> hasZic(String effectId, {String? generationTag});
+
+  /// Deletes persisted companion `.ZIC` file(s) matching [effectId]
+  /// (optionally scoped by [generationTag]) without removing metadata.
+  Future<void> deleteZic(String effectId, {String? generationTag});
+
+  /// Deletes persisted entry/entries (and associated raw `.ZD2` and `.ZIC` files)
   /// matching [effectId] (optionally scoped by [generationTag]).
   Future<void> deleteById(String effectId, {String? generationTag});
 
-  /// Removes all persisted custom effects and raw `.ZD2` binaries.
+  /// Removes all persisted custom effects, raw `.ZD2` binaries, and `.ZIC` icons.
   Future<void> clear();
 }
 
@@ -293,6 +388,7 @@ abstract class CustomEffectRepository {
 class InMemoryCustomEffectRepository extends CustomEffectRepository {
   final Map<String, CustomEffectEntry> _entries = {};
   final Map<String, Uint8List> _binaries = {};
+  final Map<String, Uint8List> _zics = {};
 
   InMemoryCustomEffectRepository({Iterable<CustomEffectEntry>? initialEntries}) {
     if (initialEntries != null) {
@@ -307,19 +403,60 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
 
   @override
   Future<List<CustomEffectEntry>> loadAll() async {
+    final updatedEntries = <String, CustomEffectEntry>{};
+    for (final entry in _entries.values) {
+      final healed = entry.withHealedGenerationTag();
+      if (healed.generationTag != entry.generationTag) {
+        final oldBinKey = entry.sanitizedBinaryKey;
+        final newBinKey = healed.sanitizedBinaryKey;
+        if (_binaries.containsKey(oldBinKey) &&
+            !_binaries.containsKey(newBinKey)) {
+          _binaries[newBinKey] = _binaries.remove(oldBinKey)!;
+        }
+        if (_zics.containsKey(oldBinKey) && !_zics.containsKey(newBinKey)) {
+          _zics[newBinKey] = _zics.remove(oldBinKey)!;
+        }
+      }
+      final existing = updatedEntries[healed.storageKey];
+      if (existing == null || !healed.importedAt.isBefore(existing.importedAt)) {
+        updatedEntries[healed.storageKey] = healed;
+      }
+    }
+    _entries
+      ..clear()
+      ..addAll(updatedEntries);
+
     final list = _entries.values.toList();
     list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return list;
   }
 
   @override
-  Future<void> upsert(CustomEffectEntry entry, {Uint8List? rawBytes}) async {
-    final normalized = entry.copyWith(
+  Future<void> upsert(
+    CustomEffectEntry entry, {
+    Uint8List? rawBytes,
+    Uint8List? zicBytes,
+  }) async {
+    var normalized = entry.copyWith(
       effectId: CustomEffectEntry.normalizeEffectId(entry.effectId),
     );
+    if (zicBytes != null) {
+      final derivedName = normalized.zicFilename ??
+          (normalized.sourceFilename != null &&
+                  normalized.sourceFilename!.trim().isNotEmpty
+              ? CustomEffectEntry.deriveZicFilename(normalized.sourceFilename!)
+              : '${normalized.sanitizedBinaryKey}.ZIC');
+      normalized = normalized.copyWith(
+        zicFilename: derivedName,
+        zicPath: normalized.zicPath ?? 'binaries/${normalized.sanitizedBinaryKey}.ZIC',
+      );
+    }
     _entries[normalized.storageKey] = normalized;
     if (rawBytes != null) {
       _binaries[normalized.sanitizedBinaryKey] = Uint8List.fromList(rawBytes);
+    }
+    if (zicBytes != null) {
+      _zics[normalized.sanitizedBinaryKey] = Uint8List.fromList(zicBytes);
     }
   }
 
@@ -336,18 +473,22 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
     _binaries[key] = Uint8List.fromList(bytes);
   }
 
-  String? _resolveInMemoryBinaryKey(String effectId, {String? generationTag}) {
+  String? _resolveInMemoryKey(
+    Map<String, Uint8List> store,
+    String effectId, {
+    String? generationTag,
+  }) {
     final exactKey = CustomEffectEntry.sanitizedBinaryKeyFor(
       effectId,
       generationTag: generationTag,
     );
-    if (_binaries.containsKey(exactKey)) {
+    if (store.containsKey(exactKey)) {
       return exactKey;
     }
     if (generationTag == null) {
       final prefix =
           '${CustomEffectEntry.normalizeEffectId(effectId).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}_';
-      for (final k in _binaries.keys) {
+      for (final k in store.keys) {
         if (k.startsWith(prefix)) {
           return k;
         }
@@ -361,7 +502,8 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
     String effectId, {
     String? generationTag,
   }) async {
-    final key = _resolveInMemoryBinaryKey(
+    final key = _resolveInMemoryKey(
+      _binaries,
       effectId,
       generationTag: generationTag,
     );
@@ -371,7 +513,11 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
 
   @override
   Future<bool> hasBinary(String effectId, {String? generationTag}) async {
-    return _resolveInMemoryBinaryKey(effectId, generationTag: generationTag) !=
+    return _resolveInMemoryKey(
+          _binaries,
+          effectId,
+          generationTag: generationTag,
+        ) !=
         null;
   }
 
@@ -391,6 +537,58 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
   }
 
   @override
+  Future<void> saveZic(
+    String effectId,
+    Uint8List bytes, {
+    String? generationTag,
+  }) async {
+    final key = CustomEffectEntry.sanitizedBinaryKeyFor(
+      effectId,
+      generationTag: generationTag,
+    );
+    _zics[key] = Uint8List.fromList(bytes);
+  }
+
+  @override
+  Future<Uint8List?> loadZic(
+    String effectId, {
+    String? generationTag,
+  }) async {
+    final key = _resolveInMemoryKey(
+      _zics,
+      effectId,
+      generationTag: generationTag,
+    );
+    if (key == null) return null;
+    return Uint8List.fromList(_zics[key]!);
+  }
+
+  @override
+  Future<bool> hasZic(String effectId, {String? generationTag}) async {
+    return _resolveInMemoryKey(
+          _zics,
+          effectId,
+          generationTag: generationTag,
+        ) !=
+        null;
+  }
+
+  @override
+  Future<void> deleteZic(String effectId, {String? generationTag}) async {
+    if (generationTag != null) {
+      final key = CustomEffectEntry.sanitizedBinaryKeyFor(
+        effectId,
+        generationTag: generationTag,
+      );
+      _zics.remove(key);
+      return;
+    }
+    final prefix =
+        '${CustomEffectEntry.normalizeEffectId(effectId).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}_';
+    _zics.removeWhere((k, _) => k.startsWith(prefix));
+  }
+
+  @override
   Future<void> deleteById(String effectId, {String? generationTag}) async {
     final targetId = CustomEffectEntry.normalizeEffectId(effectId);
     _entries.removeWhere((_, entry) {
@@ -403,12 +601,14 @@ class InMemoryCustomEffectRepository extends CustomEffectRepository {
       return true;
     });
     await deleteBinary(effectId, generationTag: generationTag);
+    await deleteZic(effectId, generationTag: generationTag);
   }
 
   @override
   Future<void> clear() async {
     _entries.clear();
     _binaries.clear();
+    _zics.clear();
   }
 }
 

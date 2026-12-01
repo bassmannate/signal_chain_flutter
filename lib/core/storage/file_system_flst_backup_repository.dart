@@ -4,21 +4,27 @@ import 'dart:typed_data';
 import 'flst_backup_repository.dart';
 
 /// Pure `dart:io` filesystem implementation of [FlstBackupRepository] storing
-/// immutable `FLST_SEQ.ZT2` snapshots under `<storageRoot>/backups/flst_seq`
-/// and `.ZD2` snapshots under `<storageRoot>/backups/zd2` via atomic
-/// temp-file-then-rename writes.
+/// immutable `FLST_SEQ.ZT2` snapshots under `<storageRoot>/backups/flst_seq`,
+/// `.ZD2` snapshots under `<storageRoot>/backups/zd2`, and `.ZIC` snapshots
+/// under `<storageRoot>/backups/zic` via atomic temp-file-then-rename writes.
 class FileSystemFlstBackupRepository extends FlstBackupRepository {
   final Directory backupsDir;
   final Directory zd2BackupsDir;
+  final Directory zicBackupsDir;
   static int _tempCounter = 0;
 
   FileSystemFlstBackupRepository({
     required this.backupsDir,
     Directory? zd2BackupsDir,
-  }) : zd2BackupsDir = zd2BackupsDir ??
-           Directory(
-             '${backupsDir.parent.path}${Platform.pathSeparator}zd2',
-           );
+    Directory? zicBackupsDir,
+  })  : zd2BackupsDir = zd2BackupsDir ??
+            Directory(
+              '${backupsDir.parent.path}${Platform.pathSeparator}zd2',
+            ),
+        zicBackupsDir = zicBackupsDir ??
+            Directory(
+              '${backupsDir.parent.path}${Platform.pathSeparator}zic',
+            );
 
   @override
   Future<FlstBackupEntry> saveBackup({
@@ -208,6 +214,113 @@ class FileSystemFlstBackupRepository extends FlstBackupRepository {
     }
     final target = File(
       '${zd2BackupsDir.path}${Platform.pathSeparator}${filename.trim()}',
+    );
+    if (!await target.exists()) {
+      return null;
+    }
+    return target.readAsBytes();
+  }
+
+  @override
+  Future<ZicBackupEntry> saveZicBackup({
+    required String modelName,
+    required String zicFilename,
+    required Uint8List bytes,
+    DateTime? timestamp,
+  }) async {
+    if (!await zicBackupsDir.exists()) {
+      await zicBackupsDir.create(recursive: true);
+    }
+
+    final createdAt = (timestamp ?? DateTime.now()).toUtc();
+    final sanitizedModel = FlstBackupRepository.sanitizeModelName(modelName);
+    final sanitizedZic = FlstBackupRepository.sanitizeZicFilename(zicFilename);
+    final sep = Platform.pathSeparator;
+
+    int ordinal = 1;
+    String filename = FlstBackupRepository.buildZicBackupFilename(
+      modelName,
+      sanitizedZic,
+      timestamp: createdAt,
+    );
+    File targetFile = File('${zicBackupsDir.path}$sep$filename');
+    while (await targetFile.exists()) {
+      ordinal++;
+      filename = FlstBackupRepository.buildZicBackupFilename(
+        modelName,
+        sanitizedZic,
+        timestamp: createdAt,
+        collisionOrdinal: ordinal,
+      );
+      targetFile = File('${zicBackupsDir.path}$sep$filename');
+    }
+
+    await _writeAtomically(targetFile, bytes);
+
+    return ZicBackupEntry(
+      filename: filename,
+      originalFilename: sanitizedZic,
+      sanitizedModel: sanitizedModel,
+      createdAt: createdAt,
+      byteLength: bytes.length,
+    );
+  }
+
+  @override
+  Future<List<ZicBackupEntry>> listZicBackups({
+    String? originalFilename,
+  }) async {
+    if (!await zicBackupsDir.exists()) {
+      return const [];
+    }
+
+    final targetOriginal =
+        originalFilename == null || originalFilename.trim().isEmpty
+            ? null
+            : FlstBackupRepository.sanitizeZicFilename(originalFilename);
+
+    final results = <ZicBackupEntry>[];
+    await for (final entity in zicBackupsDir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = _basename(entity.path);
+      if (name.contains('.tmp_') ||
+          !name.toUpperCase().endsWith(FlstBackupRepository.zicExtension)) {
+        continue;
+      }
+
+      try {
+        final stat = await entity.stat();
+        final parsed = FlstBackupRepository.parseZicBackupFilename(name);
+        final resolvedOriginal = parsed?.originalFilename ?? name.toUpperCase();
+        if (targetOriginal != null && resolvedOriginal != targetOriginal) {
+          continue;
+        }
+        results.add(ZicBackupEntry(
+          filename: name,
+          originalFilename: resolvedOriginal,
+          sanitizedModel: parsed?.sanitizedModel ?? 'ZOOM',
+          createdAt: (parsed?.createdAt ?? stat.modified).toUtc(),
+          byteLength: stat.size,
+        ));
+      } catch (_) {
+        // Ignore unreadable or transient files.
+      }
+    }
+
+    results.sort((a, b) {
+      final cmp = b.createdAt.compareTo(a.createdAt);
+      return cmp != 0 ? cmp : b.filename.compareTo(a.filename);
+    });
+    return List<ZicBackupEntry>.unmodifiable(results);
+  }
+
+  @override
+  Future<Uint8List?> readZicBackup(String filename) async {
+    if (!FlstBackupRepository.isSafeBackupFilename(filename)) {
+      return null;
+    }
+    final target = File(
+      '${zicBackupsDir.path}${Platform.pathSeparator}${filename.trim()}',
     );
     if (!await target.exists()) {
       return null;

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -175,6 +176,167 @@ void main() {
         await repo.deleteById('0x04000911');
         expect(await repo.hasBinary('0x04000911', generationTag: 'zoomMsPlus'), isFalse);
         expect((await repo.loadAll()).map((e) => e.effectId), equals(['0x04000910']));
+      },
+    );
+
+    test(
+      'serializes and deserializes companion .ZIC metadata/bytes with full backward compatibility for legacy entries',
+      () async {
+        // 1. Write a legacy v1 custom_effects.json with no zicFilename / zicPath fields
+        await repo.storageFile.parent.create(recursive: true);
+        await repo.storageFile.writeAsString(json.encode({
+          'version': 1,
+          'effects': [
+            {
+              'effectId': '0x04000777',
+              'name': 'Legacy FX',
+              'sourceFilename': 'LEGACY.ZD2',
+              'groupByte': 4,
+              'rawGroupName': 'PREAMP',
+              'targetMask': 0x00000080,
+              'generationTag': 'zoomMsPlus',
+              'dspLoad': 15,
+              'parameters': [],
+              'importedAt': '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        }));
+
+        final legacyLoaded = await repo.loadAll();
+        expect(legacyLoaded.length, equals(1));
+        expect(legacyLoaded.first.hasZic, isFalse);
+        expect(legacyLoaded.first.zicFilename, isNull);
+        expect(legacyLoaded.first.zicPath, isNull);
+
+        // 2. Upsert a new entry paired with companion .ZIC bytes
+        final zicBytes = Uint8List.fromList([0x5A, 0x49, 0x43, 0x31, 10, 20, 30, 40]);
+        final zd2Bytes = Uint8List.fromList([0x5A, 0x44, 0x4C, 0x46, 1, 2, 3, 4]);
+        final withZic = sampleEntry(
+          effectId: '0x04000888',
+          name: 'Shimmer Plate',
+        ).copyWith(
+          sourceFilename: 'SHMR_PLT.ZD2',
+          zicFilename: CustomEffectEntry.deriveZicFilename('SHMR_PLT.ZD2'),
+        );
+        await repo.upsert(withZic, rawBytes: zd2Bytes, zicBytes: zicBytes);
+
+        expect(
+          File(
+            '${repo.binariesDir.path}${Platform.pathSeparator}0x04000888_zoomMsPlus.ZIC',
+          ).existsSync(),
+          isTrue,
+        );
+
+        final reloaded = await FileSystemCustomEffectRepository(
+          storageFile: repo.storageFile,
+        ).loadAll();
+        final restored = reloaded.firstWhere((e) => e.effectId == '0x04000888');
+        expect(restored.hasZic, isTrue);
+        expect(restored.zicFilename, equals('SHMR_PLT.ZIC'));
+        expect(restored.zicPath, equals('binaries/0x04000888_zoomMsPlus.ZIC'));
+        expect(
+          await repo.hasZic('0x04000888', generationTag: 'zoomMsPlus'),
+          isTrue,
+        );
+        expect(
+          await repo.loadZic('0x04000888', generationTag: 'zoomMsPlus'),
+          equals(zicBytes),
+        );
+
+        // deleteById removes both .ZD2 and .ZIC binaries
+        await repo.deleteById('0x04000888', generationTag: 'zoomMsPlus');
+        expect(await repo.hasZic('0x04000888', generationTag: 'zoomMsPlus'), isFalse);
+        expect(await repo.loadZic('0x04000888', generationTag: 'zoomMsPlus'), isNull);
+      },
+    );
+
+    test(
+      'auto-heals stale or mismatched generationTag from targetMask on load and persists healed JSON + migrates binaries',
+      () async {
+        await repo.storageFile.parent.create(recursive: true);
+        await repo.binariesDir.create(recursive: true);
+
+        final staleZd2Bytes = Uint8List.fromList([0x5A, 0x44, 0x4C, 0x46, 9, 9]);
+        final staleZicBytes = Uint8List.fromList([0x5A, 0x49, 0x43, 0x00, 7, 7]);
+        await File(
+          '${repo.binariesDir.path}${Platform.pathSeparator}0x04000501_zoomFour.ZD2',
+        ).writeAsBytes(staleZd2Bytes);
+        await File(
+          '${repo.binariesDir.path}${Platform.pathSeparator}0x04000501_zoomFour.ZIC',
+        ).writeAsBytes(staleZicBytes);
+
+        await repo.storageFile.writeAsString(json.encode({
+          'version': 1,
+          'effects': [
+            {
+              // MS+ targetMask (0x0080) erroneously tagged as zoomFour
+              'effectId': '0x04000501',
+              'name': 'Stale MS Plus',
+              'sourceFilename': 'STALE_MS.ZD2',
+              'zicFilename': 'STALE_MS.ZIC',
+              'zicPath': 'binaries/0x04000501_zoomFour.ZIC',
+              'targetMask': 0x00000080,
+              'generationTag': 'zoomFour',
+              'parameters': [],
+              'importedAt': '2026-01-01T00:00:00.000Z',
+            },
+            {
+              // Zoom Four targetMask (0x0001) with missing/null generationTag
+              'effectId': '0x04000502',
+              'name': 'Stale Four',
+              'sourceFilename': 'STALE_4.ZD2',
+              'targetMask': 0x00000001,
+              'parameters': [],
+              'importedAt': '2026-01-01T00:00:00.000Z',
+            },
+            {
+              // MS-200D+ / MS-80IR+ mask (0x0300) with null generationTag
+              'effectId': '0x04000503',
+              'name': 'Stale MS200',
+              'sourceFilename': 'STALE_2.ZD2',
+              'targetMask': 0x00000300,
+              'parameters': [],
+              'importedAt': '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        }));
+
+        final loaded = await repo.loadAll();
+        expect(loaded.length, equals(3));
+
+        final ms = loaded.firstWhere((e) => e.effectId == '0x04000501');
+        expect(ms.generationTag, equals('zoomMsPlus'));
+        expect(ms.generation, equals(DeviceGeneration.zoomMsPlus));
+        expect(ms.zicPath, equals('binaries/0x04000501_zoomMsPlus.ZIC'));
+        expect(
+          await repo.loadBinary('0x04000501', generationTag: 'zoomMsPlus'),
+          equals(staleZd2Bytes),
+        );
+        expect(
+          await repo.loadZic('0x04000501', generationTag: 'zoomMsPlus'),
+          equals(staleZicBytes),
+        );
+
+        final four = loaded.firstWhere((e) => e.effectId == '0x04000502');
+        expect(four.generationTag, equals('zoomFour'));
+        expect(four.generation, equals(DeviceGeneration.zoomFour));
+
+        final ms200 = loaded.firstWhere((e) => e.effectId == '0x04000503');
+        expect(ms200.generationTag, equals('zoomMsPlus'));
+
+        // Verify healed generationTag values were persisted back to disk!
+        final rawJson =
+            json.decode(await repo.storageFile.readAsString()) as Map<String, dynamic>;
+        final persistedList =
+            (rawJson['effects'] as List).cast<Map<String, dynamic>>();
+        final persistedMs = persistedList.firstWhere(
+          (m) => m['effectId'] == '0x04000501',
+        );
+        final persistedFour = persistedList.firstWhere(
+          (m) => m['effectId'] == '0x04000502',
+        );
+        expect(persistedMs['generationTag'], equals('zoomMsPlus'));
+        expect(persistedFour['generationTag'], equals('zoomFour'));
       },
     );
   });

@@ -1,12 +1,33 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 3 Complete (Onboard `.ZD2` Management UI, Backup/Restore Escape Hatch, Diagnostics Updates, Widget Tests & Docs — version bump to `1.4.0+5` deferred until hardware verification)  
-**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 3 Completed  
-**Last Updated:** 2026-11-29
+**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 3 + Companion `.ZIC` Icon Support & Pre-`v1.4.0` Polish Complete *(version bump to `1.4.0+5` still deferred until hardware verification)*  
+**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Companion `.ZIC` Support & Pre-`v1.4.0` Polish Completed  
+**Last Updated:** 2026-11-30
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Milestone 2 — Companion `.ZIC` Icon Support & Pre-`v1.4.0` Polish Bundle
+*Status:* **Completed** *(Version held at `1.3.0+4`; Effect Palette / patch editor untouched)*
+- [x] **Companion `.ZIC` Storage, ZIP Import & Library UI (`lib/core/storage/custom_effect_repository.dart`, `file_system_custom_effect_repository.dart`, `lib/core/import/simple_zip_reader.dart`, `lib/features/editor/custom_effects_dialog.dart`):**
+  * Extended `CustomEffectEntry` with backward-compatible optional `zicFilename` and `zicPath` fields plus `hasZic`, `extractStem`, and `deriveZicFilename` helpers, storing `.ZIC` binaries atomically alongside `.ZD2` files under `<customEffectsDir>/binaries/<sanitizedKey>.ZIC` (`saveZic`/`loadZic`/`hasZic`/`deleteZic`, cleaned up on `deleteById`/`clear`, and restored on Undo delete).
+  * Added zero-dependency pure-Dart `SimpleZipReader` (STORE + raw DEFLATE via `dart:io` `ZLibDecoder(raw: true)`) so Zoom Handy Guitar Lab `.ZIP` archives (`EffectIcon/ZIC/<STEM>.ZIP`, `ZDLF/<STEM>.ZIP`, or combined bundles) and raw `.ZIC` files import cleanly.
+  * Paired `.ZIC` to `.ZD2` by case-insensitive stem during multi-file import or standalone `.ZIC` import while preserving the `.ZD2`'s exact base stem (`SHMR_PLT.ZD2` -> `SHMR_PLT.ZIC`), added `ZIC` / `NO ZIC` indicators and per-entry **Attach / Replace `.ZIC`** actions in `CustomEffectsDialog`, and added a subtle non-blocking LCD note when installing without a `.ZIC`.
+- [x] **Transactional `.ZIC` Install, Remove & `backups/zic/` Support (`lib/core/storage/app_storage_paths.dart`, `flst_backup_repository.dart`, `file_system_flst_backup_repository.dart`, `lib/protocols/zoom_onboard_effect_manager.dart`, `lib/features/connection/device_connection_controller.dart`, `lib/features/about/about_diagnostics_dialog.dart`, `lib/main.dart`):**
+  * Uploaded and byte-for-byte read-back verified `<STEM>.ZIC` BEFORE `<STEM>.ZD2` on install (including `.ZIC` size in pre-install flash headroom checks and aborting cleanly without touching `FLST_SEQ.ZT2` on failure), keeping `.ZIC` out of `FLST_SEQ.ZT2`.
+  * Added `<storageRoot>/backups/zic/` (`ZicBackupEntry`, `saveZicBackup`/`listZicBackups`/`readZicBackup`): on remove, checks for `<STEM>.ZIC` on flash, backs it up before modifying `FLST_SEQ.ZT2`, and deletes it after `.ZD2` deletion (skipping silently when absent).
+- [x] **Pre-`v1.4.0` Polish Bundle (`lib/core/zd2/zd2_parser.dart`, `custom_effect_repository.dart`, `file_system_custom_effect_repository.dart`, `zoom_file_transfer_service.dart`, `zoom_onboard_effect_manager.dart`, `custom_effects_dialog.dart`, `bank_manager_dialog.dart`, `write_to_slot_dialog.dart`):**
+  * Auto-healed stale/mismatched `generationTag` values from `targetMask` on load of `custom_effects.json`, persisting healed entries and migrating stored `.ZD2`/`.ZIC` binary keys automatically.
+  * Updated pre-write compatibility/safety rejection dialogs and error messages to calm, clear, factual copy (`ZoomEffectSafetyException.isPreWriteRejection` omits rollback-failure warnings when nothing was written).
+  * Silenced harmless `60 09` commit timeout `WARN` logs in `ZoomFileTransferService.uploadFile` when transfer and read-back verification succeed.
+  * Switched backup filename prefixes across `backups/flst_seq`, `backups/zd2`, and `backups/zic` to derive from the active connected `DeviceFamily` (e.g., `MS_60B_PLUS`) instead of `FLST_SEQ.ZT2` header text (`BLANK_ZD2`).
+- [x] **Automated Verification:**
+  * Added unit & widget tests across `test/core/storage/custom_effect_repository_test.dart`, `test/core/storage/flst_backup_repository_test.dart`, `test/core/import/simple_zip_reader_test.dart`, `test/protocols/zoom_file_transfer_service_test.dart`, `test/protocols/zoom_onboard_effect_manager_test.dart`, and `test/features/editor/custom_effects_ui_test.dart`.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **572 passing tests** (0 failures).
+
+---
 
 ### 🟢 Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Phase 3: Onboard `.ZD2` Management UI, Backups Escape Hatch, Diagnostics & Documentation
 *Status:* **Completed** *(Version bump to `1.4.0+5` held pending physical MS-60B+ hardware verification)*

@@ -122,7 +122,7 @@ Future<void> showGenerationIncompatibleDialog(
       backgroundColor: StudioTheme.surfaceElevated,
       title: const Row(
         children: [
-          Icon(Icons.block, color: Colors.redAccent, size: 22),
+          Icon(Icons.info_outline, color: Colors.orangeAccent, size: 22),
           SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -133,18 +133,20 @@ Future<void> showGenerationIncompatibleDialog(
         ],
       ),
       content: Text(
-        '"${patch.name}" belongs to ${patch.deviceFamily.displayName} '
-        '(${patch.deviceFamily.generation.displayName}), which is a different hardware '
-        'generation from the connected ${targetFamily.displayName} '
-        '(${targetFamily.generation.displayName}).\n\n'
-        'Patches from a different hardware generation cannot be written to this device.',
+        '"${patch.name}" was created for ${patch.deviceFamily.displayName} '
+        '(${patch.deviceFamily.generation.displayName}), while the connected pedal is '
+        '${targetFamily.displayName} (${targetFamily.generation.displayName}).\n\n'
+        'Write was skipped before sending anything to the pedal because patch formats '
+        'and effect IDs differ across hardware generations. Select a '
+        '${targetFamily.generation.displayName} patch or connect a '
+        '${patch.deviceFamily.generation.displayName} pedal to write this preset.',
         style: const TextStyle(fontSize: 13, color: Colors.white70),
       ),
       actions: [
         ElevatedButton(
           key: const Key('generation_incompatible_ok_button'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.redAccent,
+            backgroundColor: StudioTheme.surfaceBorder,
             foregroundColor: Colors.white,
           ),
           onPressed: () => Navigator.of(ctx).pop(),

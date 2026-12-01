@@ -107,6 +107,7 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
   int _lastObservedEntryCount = -1;
   int? _flstBackupCount;
   int? _zd2BackupCount;
+  int? _zicBackupCount;
 
   FlstBackupRepository? get _backupRepository =>
       widget.flstBackupRepository ??
@@ -129,10 +130,12 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
     try {
       final flst = await repo.listBackups();
       final zd2 = await repo.listZd2Backups();
+      final zic = await repo.listZicBackups();
       if (!mounted) return;
       setState(() {
         _flstBackupCount = flst.length;
         _zd2BackupCount = zd2.length;
+        _zicBackupCount = zic.length;
       });
     } catch (_) {
       // Ignore best-effort backup count read errors.
@@ -259,7 +262,10 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
       }
     }
     if (_flstBackupCount != null && _zd2BackupCount != null) {
-      return '$basePath ($_flstBackupCount FLST, $_zd2BackupCount .ZD2)';
+      final zicPart = (_zicBackupCount != null && _zicBackupCount! > 0)
+          ? ', $_zicBackupCount .ZIC'
+          : '';
+      return '$basePath ($_flstBackupCount FLST, $_zd2BackupCount .ZD2$zicPart)';
     }
     return basePath;
   }

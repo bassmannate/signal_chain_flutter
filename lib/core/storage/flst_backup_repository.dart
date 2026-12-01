@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../../models/device_family.dart';
+
 /// Metadata descriptor for an immutable `FLST_SEQ.ZT2` backup snapshot.
 @immutable
 class FlstBackupEntry {
@@ -97,13 +99,94 @@ class Zd2BackupEntry {
       '$byteLength bytes, ${createdAt.toIso8601String()})';
 }
 
-/// Abstract persistence interface for immutable `FLST_SEQ.ZT2` and `.ZD2`
-/// hardware backups.
+/// Metadata descriptor for an immutable `.ZIC` companion icon backup snapshot.
+@immutable
+class ZicBackupEntry {
+  /// Immutable backup filename (`<sanitizedModel>_<utcTimestamp>_<FILENAME.ZIC>`).
+  final String filename;
+
+  /// Canonical uppercase `.ZIC` basename (e.g., `'SHMR_PLT.ZIC'`).
+  final String originalFilename;
+
+  /// Sanitized hardware model identifier prefix (e.g., `'MS_60B_PLUS'`).
+  final String sanitizedModel;
+
+  /// UTC creation timestamp of this backup.
+  final DateTime createdAt;
+
+  /// Byte length of the backed-up `.ZIC` snapshot.
+  final int byteLength;
+
+  const ZicBackupEntry({
+    required this.filename,
+    required this.originalFilename,
+    required this.sanitizedModel,
+    required this.createdAt,
+    required this.byteLength,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ZicBackupEntry &&
+          runtimeType == other.runtimeType &&
+          filename == other.filename &&
+          originalFilename == other.originalFilename &&
+          sanitizedModel == other.sanitizedModel &&
+          createdAt == other.createdAt &&
+          byteLength == other.byteLength;
+
+  @override
+  int get hashCode => Object.hash(
+        filename,
+        originalFilename,
+        sanitizedModel,
+        createdAt,
+        byteLength,
+      );
+
+  @override
+  String toString() =>
+      'ZicBackupEntry($filename, original: $originalFilename, '
+      '$byteLength bytes, ${createdAt.toIso8601String()})';
+}
+
+/// Abstract persistence interface for immutable `FLST_SEQ.ZT2`, `.ZD2`, and
+/// `.ZIC` hardware backups.
 abstract class FlstBackupRepository {
   static const String filenameSuffix = '_FLST_SEQ.ZT2';
   static const String zd2Extension = '.ZD2';
+  static const String zicExtension = '.ZIC';
 
   const FlstBackupRepository();
+
+  /// Returns the canonical concise hardware model name for [family] used as
+  /// the backup filename prefix (sanitizing to e.g. `'MS_60B_PLUS'`,
+  /// `'MS_50G_PLUS'`, `'B1X_FOUR'`).
+  static String modelNameForDeviceFamily(DeviceFamily family) {
+    switch (family) {
+      case DeviceFamily.zoomMs50gPlus:
+        return 'MS-50G+';
+      case DeviceFamily.zoomMs60bPlus:
+        return 'MS-60B+';
+      case DeviceFamily.zoomMs70cdrPlus:
+        return 'MS-70CDR+';
+      case DeviceFamily.zoomMs200dPlus:
+        return 'MS-200D+';
+      case DeviceFamily.zoomB1xFour:
+        return 'B1X FOUR';
+      case DeviceFamily.zoomB1Four:
+        return 'B1 FOUR';
+      case DeviceFamily.zoomG1xFour:
+        return 'G1X FOUR';
+      case DeviceFamily.zoomG1Four:
+        return 'G1 FOUR';
+      case DeviceFamily.line6BassPodPro:
+        return 'Bass Pod Pro';
+      case DeviceFamily.unknown:
+        return 'ZOOM';
+    }
+  }
 
   /// Sanitizes a hardware model label into a filesystem-safe uppercase token
   /// (e.g., `'MS-60B+'` -> `'MS_60B_PLUS'`, `'B1X FOUR'` -> `'B1X_FOUR'`).
@@ -278,6 +361,96 @@ abstract class FlstBackupRepository {
     );
   }
 
+  /// Normalizes and validates an onboard `.ZIC` filename into an uppercase
+  /// filesystem-safe `<FILENAME.ZIC>` token (e.g., `'shmr_plt.zic'` -> `'SHMR_PLT.ZIC'`).
+  static String sanitizeZicFilename(String zicFilename) {
+    final normalized = zicFilename.replaceAll('\\', '/').trim();
+    final idx = normalized.lastIndexOf('/');
+    final base = (idx == -1 ? normalized : normalized.substring(idx + 1)).trim();
+    if (base.isEmpty || base == '.' || base == '..' || base.contains('..')) {
+      throw ArgumentError.value(
+        zicFilename,
+        'zicFilename',
+        'Invalid .ZIC filename.',
+      );
+    }
+
+    var upper = base.toUpperCase();
+    if (upper.endsWith(zicExtension)) {
+      upper = upper.substring(0, upper.length - zicExtension.length);
+    }
+    final cleanedStem = upper
+        .replaceAll(RegExp(r'[^A-Z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'^[._-]+|[._-]+$'), '');
+    if (cleanedStem.isEmpty) {
+      throw ArgumentError.value(
+        zicFilename,
+        'zicFilename',
+        'Invalid .ZIC filename stem.',
+      );
+    }
+    return '$cleanedStem$zicExtension';
+  }
+
+  /// Builds a canonical timestamped `.ZIC` backup filename:
+  /// `<sanitizedModel>_<utcTimestamp>_<FILENAME.ZIC>` (or
+  /// `<sanitizedModel>_<utcTimestamp>_<ordinal>_<FILENAME.ZIC>` on collision).
+  static String buildZicBackupFilename(
+    String modelName,
+    String zicFilename, {
+    DateTime? timestamp,
+    int? collisionOrdinal,
+  }) {
+    final sanitizedModel = sanitizeModelName(modelName);
+    final sanitizedZic = sanitizeZicFilename(zicFilename);
+    final ts = formatUtcTimestamp((timestamp ?? DateTime.now()).toUtc());
+    final ordinalPart =
+        (collisionOrdinal != null && collisionOrdinal > 1)
+            ? '_$collisionOrdinal'
+            : '';
+    return '${sanitizedModel}_$ts${ordinalPart}_$sanitizedZic';
+  }
+
+  /// Parses `<sanitizedModel>_<utcTimestamp>[_<ordinal>]_<FILENAME.ZIC>` metadata.
+  static ({
+    String sanitizedModel,
+    String originalFilename,
+    DateTime? createdAt,
+  })? parseZicBackupFilename(String filename) {
+    final trimmed = filename.trim();
+    if (!trimmed.toUpperCase().endsWith(zicExtension)) return null;
+    final regex = RegExp(
+      r'^([A-Z0-9_]+?)_(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(?:_(\d{6}))?Z(?:_\d+)?_([A-Z0-9._-]+\.ZIC)$',
+      caseSensitive: false,
+    );
+    final match = regex.firstMatch(trimmed);
+    if (match == null) {
+      return (
+        sanitizedModel: 'ZOOM',
+        originalFilename: trimmed.toUpperCase(),
+        createdAt: null,
+      );
+    }
+
+    final model = match.group(1)!.toUpperCase();
+    final year = int.parse(match.group(2)!);
+    final month = int.parse(match.group(3)!);
+    final day = int.parse(match.group(4)!);
+    final hour = int.parse(match.group(5)!);
+    final minute = int.parse(match.group(6)!);
+    final second = int.parse(match.group(7)!);
+    final microsTotal = int.tryParse(match.group(8) ?? '0') ?? 0;
+    final ms = microsTotal ~/ 1000;
+    final us = microsTotal % 1000;
+    final originalName = match.group(9)!.toUpperCase();
+
+    return (
+      sanitizedModel: model,
+      originalFilename: originalName,
+      createdAt: DateTime.utc(year, month, day, hour, minute, second, ms, us),
+    );
+  }
+
   /// Persists an immutable timestamped `FLST_SEQ.ZT2` backup and returns its descriptor.
   Future<FlstBackupEntry> saveBackup({
     required String modelName,
@@ -306,6 +479,22 @@ abstract class FlstBackupRepository {
 
   /// Reads raw bytes of a stored `.ZD2` backup by [filename], or `null` if not found.
   Future<Uint8List?> readZd2Backup(String filename);
+
+  /// Persists an immutable timestamped `.ZIC` backup (`<sanitizedModel>_<utcTimestamp>_<FILENAME.ZIC>`)
+  /// without ever overwriting an existing backup file.
+  Future<ZicBackupEntry> saveZicBackup({
+    required String modelName,
+    required String zicFilename,
+    required Uint8List bytes,
+    DateTime? timestamp,
+  });
+
+  /// Lists stored `.ZIC` backups sorted newest-first, optionally filtered by
+  /// [originalFilename] (case-insensitive basename match).
+  Future<List<ZicBackupEntry>> listZicBackups({String? originalFilename});
+
+  /// Reads raw bytes of a stored `.ZIC` backup by [filename], or `null` if not found.
+  Future<Uint8List?> readZicBackup(String filename);
 }
 
 /// Deterministic in-memory implementation of [FlstBackupRepository] for
@@ -313,6 +502,7 @@ abstract class FlstBackupRepository {
 class InMemoryFlstBackupRepository extends FlstBackupRepository {
   final Map<String, ({FlstBackupEntry entry, Uint8List bytes})> _backups = {};
   final Map<String, ({Zd2BackupEntry entry, Uint8List bytes})> _zd2Backups = {};
+  final Map<String, ({ZicBackupEntry entry, Uint8List bytes})> _zicBackups = {};
 
   InMemoryFlstBackupRepository();
 
@@ -434,6 +624,76 @@ class InMemoryFlstBackupRepository extends FlstBackupRepository {
       return null;
     }
     final record = _zd2Backups[filename.trim()];
+    if (record == null) return null;
+    return Uint8List.fromList(record.bytes);
+  }
+
+  @override
+  Future<ZicBackupEntry> saveZicBackup({
+    required String modelName,
+    required String zicFilename,
+    required Uint8List bytes,
+    DateTime? timestamp,
+  }) async {
+    final createdAt = (timestamp ?? DateTime.now()).toUtc();
+    final sanitizedModel = FlstBackupRepository.sanitizeModelName(modelName);
+    final sanitizedZic = FlstBackupRepository.sanitizeZicFilename(zicFilename);
+    int ordinal = 1;
+    String filename = FlstBackupRepository.buildZicBackupFilename(
+      modelName,
+      sanitizedZic,
+      timestamp: createdAt,
+    );
+    while (_zicBackups.containsKey(filename)) {
+      ordinal++;
+      filename = FlstBackupRepository.buildZicBackupFilename(
+        modelName,
+        sanitizedZic,
+        timestamp: createdAt,
+        collisionOrdinal: ordinal,
+      );
+    }
+
+    final snapshot = Uint8List.fromList(bytes);
+    final entry = ZicBackupEntry(
+      filename: filename,
+      originalFilename: sanitizedZic,
+      sanitizedModel: sanitizedModel,
+      createdAt: createdAt,
+      byteLength: snapshot.length,
+    );
+    _zicBackups[filename] = (entry: entry, bytes: snapshot);
+    return entry;
+  }
+
+  @override
+  Future<List<ZicBackupEntry>> listZicBackups({
+    String? originalFilename,
+  }) async {
+    final targetOriginal =
+        originalFilename == null || originalFilename.trim().isEmpty
+            ? null
+            : FlstBackupRepository.sanitizeZicFilename(originalFilename);
+    final entries = _zicBackups.values
+        .map((v) => v.entry)
+        .where(
+          (e) =>
+              targetOriginal == null || e.originalFilename == targetOriginal,
+        )
+        .toList();
+    entries.sort((a, b) {
+      final cmp = b.createdAt.compareTo(a.createdAt);
+      return cmp != 0 ? cmp : b.filename.compareTo(a.filename);
+    });
+    return List<ZicBackupEntry>.unmodifiable(entries);
+  }
+
+  @override
+  Future<Uint8List?> readZicBackup(String filename) async {
+    if (!FlstBackupRepository.isSafeBackupFilename(filename)) {
+      return null;
+    }
+    final record = _zicBackups[filename.trim()];
     if (record == null) return null;
     return Uint8List.fromList(record.bytes);
   }

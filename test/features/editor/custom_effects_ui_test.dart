@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:signal_chain_flutter/core/import/import_file_system.dart';
+import 'package:signal_chain_flutter/core/import/simple_zip_reader.dart';
 import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
 import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
@@ -1236,6 +1237,252 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'imports paired .ZD2 + .ZIC (case-insensitive stem) and Handy Guitar Lab .ZIP, attaches .ZIC per-entry, and shows subtle non-blocking note when installing without .ZIC',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+        final flashDevice = MockZoomFlashDevice(
+          transport: h.transport,
+          initialFiles: {'FLST_SEQ.ZT2': buildDefaultFlst()},
+          totalBytes: 4 * 1024 * 1024,
+        );
+
+        final shmrZd2 = _makeZd2Bytes(
+          effectId: 0x040009B1,
+          name: 'SHMR PLT',
+          version: '1.00',
+        );
+        final shmrZic = Uint8List.fromList([0x5A, 0x49, 0x43, 1, 2, 3, 4, 5]);
+        final soloZd2 = _makeZd2Bytes(
+          effectId: 0x040009B2,
+          name: 'SOLO FX',
+          version: '1.00',
+        );
+        final soloZicZip = SimpleZipReader.buildZip({
+          'EffectIcon/ZIC/solo_fx.zic': Uint8List.fromList([0x5A, 0x49, 0x43, 9, 8, 7]),
+        });
+
+        final fs = InMemoryImportFileSystem(
+          initialFiles: {
+            '/memory/Documents/SignalChainExports/SHMR_PLT.ZD2': shmrZd2,
+            '/memory/Documents/SignalChainExports/shmr_plt.zic': shmrZic,
+            '/memory/Documents/SignalChainExports/SOLO_FX.ZD2': soloZd2,
+            '/memory/Documents/SignalChainExports/SOLO_FX.ZIP': soloZicZip,
+          },
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+                fileSystemOverride: fs,
+                initialDirectoryOverride: '/memory/Documents/SignalChainExports',
+                initialTabIndex: 1,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open file browser and multi-select SHMR_PLT.ZD2 + shmr_plt.zic
+        await tester.tap(find.byKey(const Key('custom_effects_import_button')));
+        await tester.pumpAndSettle();
+
+        final shmrZd2Checkbox = find.byKey(const Key('zd2_checkbox_SHMR_PLT.ZD2'));
+        await tester.ensureVisible(shmrZd2Checkbox);
+        await tester.tap(shmrZd2Checkbox);
+        await tester.pumpAndSettle();
+
+        final shmrZicCheckbox = find.byKey(const Key('zd2_checkbox_shmr_plt.zic'));
+        await tester.ensureVisible(shmrZicCheckbox);
+        await tester.tap(shmrZicCheckbox);
+        await tester.pumpAndSettle();
+
+        final importSelectedBtn = find.byKey(const Key('zd2_import_selected_button'));
+        await tester.ensureVisible(importSelectedBtn);
+        await tester.tap(importSelectedBtn);
+        await tester.pumpAndSettle();
+
+        // Also import SOLO_FX.ZD2 without a .ZIC first
+        final soloImportBtn = find.byKey(const Key('zd2_import_single_SOLO_FX.ZD2'));
+        await tester.ensureVisible(soloImportBtn);
+        await tester.tap(soloImportBtn);
+        await tester.pumpAndSettle();
+
+        // Close file browser
+        final hideBrowserBtn = find.byKey(const Key('custom_effects_import_button'));
+        await tester.ensureVisible(hideBrowserBtn);
+        await tester.tap(hideBrowserBtn);
+        await tester.pumpAndSettle();
+
+        // SHMR_PLT has ZIC badge paired with preserved .ZD2 stem SHMR_PLT.ZIC
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('custom_effect_zic_badge_0x040009B1')),
+            matching: find.text('ZIC'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('custom_effect_zic_badge_0x040009B2')),
+            matching: find.text('NO ZIC'),
+          ),
+          findsOneWidget,
+        );
+
+        // Install SOLO_FX without .ZIC -> shows non-blocking LCD note and still allows install
+        final soloInstallBtn = find.byKey(
+          const Key('install_local_effect_0x040009B2'),
+        );
+        await tester.ensureVisible(soloInstallBtn);
+        await tester.tap(soloInstallBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('install_no_zic_note')), findsOneWidget);
+        expect(
+          find.textContaining('unlabeled tile'),
+          findsOneWidget,
+        );
+        final confirmBtn = tester.widget<ElevatedButton>(
+          find.byKey(const Key('confirm_install_to_pedal_button')),
+        );
+        expect(confirmBtn.onPressed, isNotNull);
+        await tester.tap(find.byKey(const Key('cancel_install_to_pedal_button')));
+        await tester.pumpAndSettle();
+
+        // Attach .ZIC from Handy Guitar Lab .ZIP onto SOLO_FX via per-entry button
+        final attachBtn = find.byKey(const Key('attach_zic_0x040009B2'));
+        await tester.ensureVisible(attachBtn);
+        await tester.tap(attachBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('attach_zic_banner')), findsOneWidget);
+        final attachSoloZip = find.byKey(const Key('zic_attach_single_SOLO_FX.ZIP'));
+        await tester.ensureVisible(attachSoloZip);
+        await tester.tap(attachSoloZip);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('custom_effect_zic_badge_0x040009B2')),
+            matching: find.text('ZIC'),
+          ),
+          findsOneWidget,
+        );
+
+        // Install SHMR_PLT -> uploads SHMR_PLT.ZIC before SHMR_PLT.ZD2!
+        final shmrInstallBtn = find.byKey(
+          const Key('install_local_effect_0x040009B1'),
+        );
+        await tester.ensureVisible(shmrInstallBtn);
+        await tester.tap(shmrInstallBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('install_no_zic_note')), findsNothing);
+        expect(find.textContaining('SHMR_PLT.ZIC'), findsWidgets);
+        await tester.tap(find.byKey(const Key('confirm_install_to_pedal_button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          flashDevice.uploadedFiles,
+          equals(['SHMR_PLT.ZIC', 'SHMR_PLT.ZD2', 'FLST_SEQ.ZT2']),
+        );
+      },
+    );
+
+    testWidgets(
+      'displays calm factual copy without rollback-failure panic on pre-write rejection',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+        h.transport.setVirtualZoomFiles({'FLST_SEQ.ZT2': buildDefaultFlst()});
+
+        final fakeManager = _StubOnboardEffectManager(
+          fileTransferService: ZoomFileTransferService(transport: h.transport),
+          backupRepository: backupRepo,
+          onRemove: () async {
+            throw const ZoomEffectSafetyException(
+              code: ZoomEffectSafetyErrorCode.protectedFilename,
+              message: '"BLANK.ZD2" is a protected Zoom system file and cannot be removed.',
+              rolledBack: false,
+            );
+          },
+        );
+        h.connection.setOnboardEffectManager(fakeManager);
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('remove_onboard_effect_COMP.ZD2')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('confirm_remove_from_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Remove Blocked'), findsOneWidget);
+        expect(
+          find.textContaining('No changes were written to the pedal'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('rollback was not performed'),
+          findsNothing,
+        );
+      },
+    );
   });
 }
 
@@ -1257,6 +1504,7 @@ class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
     required String filename,
     required Uint8List zd2Bytes,
     required DeviceFamily activeFamily,
+    Uint8List? zicBytes,
     bool allowOverwrite = false,
     void Function(ZoomEffectOperationProgress)? onProgress,
     void Function(bool suppressed)? onSuppressLiveDispatch,
@@ -1269,6 +1517,7 @@ class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
       filename: filename,
       zd2Bytes: zd2Bytes,
       activeFamily: activeFamily,
+      zicBytes: zicBytes,
       allowOverwrite: allowOverwrite,
       onProgress: onProgress,
       onSuppressLiveDispatch: onSuppressLiveDispatch,

@@ -1326,5 +1326,40 @@ void main() {
       expect(commitIdx, greaterThan(closeIdx));
       expect(readOpenIdx, greaterThan(commitIdx));
     });
+
+    test('uploadFile silences harmless 60 09 commit timeout WARN when transfer and read-back succeed',
+        () async {
+      final transport = MockMidiTransport(initialPorts: [port]);
+      final device = MockZoomFlashDevice(
+        totalBytes: 100000,
+        ackCloseFinalize: false, // real MS-60B+ hardware does not reply to 60 09
+        transport: transport,
+      );
+      await transport.connect(port.id);
+      addTearDown(() => transport.dispose());
+      final log = AppDiagnosticsLog(mirrorToDebugPrint: false);
+      final service = ZoomFileTransferService(
+        transport: transport,
+        packetTimeout: const Duration(milliseconds: 100),
+        pcModeAckTimeout: const Duration(milliseconds: 20),
+        closeAckTimeout: const Duration(milliseconds: 20),
+        diagnosticsLog: log,
+      );
+      final payload = Uint8List.fromList(
+        List<int>.generate(600, (i) => (i * 19 + 3) & 0xFF),
+      );
+      await service.uploadFile('SILENT09.ZD2', payload, verifyReadBack: true);
+      expect(device.readFile('SILENT09.ZD2'), equals(payload));
+
+      // Zero WARN entries should be logged for the harmless 60 09 timeout.
+      expect(
+        log.entries.where(
+          (e) =>
+              e.level == DiagnosticLogLevel.warn &&
+              e.message.contains('commit'),
+        ),
+        isEmpty,
+      );
+    });
   });
 }

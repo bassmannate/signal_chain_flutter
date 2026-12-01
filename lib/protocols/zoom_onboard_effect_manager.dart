@@ -50,6 +50,11 @@ class ZoomEffectSafetyException implements Exception {
     this.cause,
   });
 
+  /// Returns true when the safety check blocked the operation before any write
+  /// or delete SysEx modified the pedal.
+  bool get isPreWriteRejection =>
+      !rolledBack && code != ZoomEffectSafetyErrorCode.flstWriteFailed;
+
   @override
   String toString() =>
       'ZoomEffectSafetyException(${code.name}, rolledBack: $rolledBack): $message';
@@ -91,18 +96,22 @@ class ZoomEffectOperationProgress {
 class ZoomEffectInstallResult {
   final ParsedZd2Effect parsedEffect;
   final String filename;
+  final String? zicFilename;
   final bool wasOverwrite;
   final FlstBackupEntry flstBackup;
   final Zd2BackupEntry? previousZd2Backup;
+  final ZicBackupEntry? previousZicBackup;
   final FlstParseResult flstParseResult;
   final ZoomFlashStorageInfo? flashStorageInfo;
 
   const ZoomEffectInstallResult({
     required this.parsedEffect,
     required this.filename,
+    this.zicFilename,
     required this.wasOverwrite,
     required this.flstBackup,
     this.previousZd2Backup,
+    this.previousZicBackup,
     required this.flstParseResult,
     this.flashStorageInfo,
   });
@@ -112,15 +121,19 @@ class ZoomEffectInstallResult {
 @immutable
 class ZoomEffectRemoveResult {
   final FlstEffectEntry removedEntry;
+  final String? removedZicFilename;
   final FlstBackupEntry flstBackup;
   final Zd2BackupEntry? zd2Backup;
+  final ZicBackupEntry? zicBackup;
   final FlstParseResult flstParseResult;
   final ZoomFlashStorageInfo? flashStorageInfo;
 
   const ZoomEffectRemoveResult({
     required this.removedEntry,
+    this.removedZicFilename,
     required this.flstBackup,
     this.zd2Backup,
+    this.zicBackup,
     required this.flstParseResult,
     this.flashStorageInfo,
   });
@@ -193,11 +206,13 @@ class ZoomOnboardEffectManager {
   }
 
   /// Transactionally installs (or overwrites, when [allowOverwrite] is `true`)
-  /// a `.ZD2` effect binary onto the connected Zoom pedal.
+  /// a `.ZD2` effect binary (and optional companion `.ZIC` icon) onto the
+  /// connected Zoom pedal.
   Future<ZoomEffectInstallResult> installEffect({
     required String filename,
     required Uint8List zd2Bytes,
     required DeviceFamily activeFamily,
+    Uint8List? zicBytes,
     bool allowOverwrite = false,
     void Function(ZoomEffectOperationProgress)? onProgress,
     void Function(bool suppressed)? onSuppressLiveDispatch,
@@ -215,16 +230,24 @@ class ZoomOnboardEffectManager {
       throw ZoomEffectSafetyException(
         code: ZoomEffectSafetyErrorCode.protectedFilename,
         message:
-            'Refused to install over protected system file "$normalizedFilename".',
+            '"$normalizedFilename" is a protected Zoom system file and cannot be overwritten. '
+            'Choose a different effect file to install.',
       );
     }
     if (!Zd2Parser.isValidPedalFilename(normalizedFilename)) {
       throw ZoomEffectSafetyException(
         code: ZoomEffectSafetyErrorCode.invalidFilename,
         message:
-            'Invalid pedal filename "$normalizedFilename": must match 8.3 uppercase ASCII (^[A-Z0-9_]{1,8}\\.ZD2\$).',
+            '"$normalizedFilename" is not a valid Zoom pedal filename. '
+            'Use 1–8 uppercase letters, numbers, or underscores ending in .ZD2 (for example, MY_FX.ZD2).',
       );
     }
+
+    final Uint8List? effectiveZicBytes =
+        (zicBytes != null && zicBytes.isNotEmpty) ? zicBytes : null;
+    final String? normalizedZicFilename = effectiveZicBytes != null
+        ? Zd2Parser.deriveCompanionZicFilename(normalizedFilename)
+        : null;
 
     final ParsedZd2Effect parsed;
     try {
@@ -280,7 +303,8 @@ class ZoomOnboardEffectManager {
           throw ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.missingGroup,
             message:
-                'Target category group 0x$hexGroup (${parsed.groupName}) does not exist in this pedal\'s $flstFilename.',
+                'Category group 0x$hexGroup (${parsed.groupName}) is not present in this pedal\'s $flstFilename, '
+                'so this effect cannot be registered on this device.',
           );
         }
 
@@ -306,16 +330,17 @@ class ZoomOnboardEffectManager {
             throw ZoomEffectSafetyException(
               code: ZoomEffectSafetyErrorCode.collision,
               message:
-                  'Collision detected: effect ID ${parsed.effectId} ("${entryById.filename}") '
-                  'and filename "$normalizedFilename" (${entryByFilename.effectId}) refer to different entries.',
+                  'Cannot install "$normalizedFilename": effect ID ${parsed.effectId} is already assigned to '
+                  '"${entryById.filename}", while filename "$normalizedFilename" belongs to ${entryByFilename.effectId}. '
+                  'Remove the conflicting effect first or rename the incoming file.',
             );
           }
           if (!allowOverwrite) {
             throw ZoomEffectSafetyException(
               code: ZoomEffectSafetyErrorCode.alreadyInstalled,
               message:
-                  'Effect "$normalizedFilename" (${parsed.effectId}) is already present on the pedal. '
-                  'Enable overwrite to replace it.',
+                  '"$normalizedFilename" (${parsed.effectId}) is already installed on this pedal. '
+                  'Confirm overwrite to replace it.',
             );
           }
           wasOverwrite = true;
@@ -323,15 +348,15 @@ class ZoomOnboardEffectManager {
           throw ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.collision,
             message:
-                'Collision detected: effect ID ${parsed.effectId} is already assigned to '
-                '"${entryById.filename}" on the pedal (incoming filename: "$normalizedFilename").',
+                'Cannot install "$normalizedFilename": effect ID ${parsed.effectId} is already installed '
+                'as "${entryById.filename}". Remove "${entryById.filename}" first to replace it.',
           );
         } else if (entryByFilename != null) {
           throw ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.collision,
             message:
-                'Collision detected: filename "$normalizedFilename" is already assigned to '
-                'effect ID ${entryByFilename.effectId} on the pedal (incoming ID: ${parsed.effectId}).',
+                'Cannot install "$normalizedFilename": this filename is already used by effect '
+                '${entryByFilename.effectId}. Rename the incoming file or remove the existing effect first.',
           );
         } else {
           wasOverwrite = false;
@@ -349,7 +374,8 @@ class ZoomOnboardEffectManager {
           throw const ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.flashStorageUnavailable,
             message:
-                'Unable to verify onboard flash free space (60 29 query unavailable). Aborting write for safety.',
+                'Could not read available flash space from the pedal (60 29 query unavailable). '
+                'Write was skipped before making changes; reconnect or rescan the pedal and try again.',
           );
         }
 
@@ -359,26 +385,52 @@ class ZoomOnboardEffectManager {
             onProgress,
             stage: 'backing_up',
             message: 'Downloading existing $normalizedFilename for backup...',
-            fraction: 0.28,
+            fraction: 0.27,
           );
           existingZd2Bytes = await session.downloadFile(normalizedFilename);
         }
 
-        final replacedBytes = existingZd2Bytes?.length ?? 0;
+        Uint8List? existingZicBytes;
+        if (normalizedZicFilename != null) {
+          bool zicExistsOnPedal = false;
+          try {
+            zicExistsOnPedal = await session.fileExists(normalizedZicFilename);
+          } catch (_) {
+            zicExistsOnPedal = false;
+          }
+          if (zicExistsOnPedal) {
+            try {
+              existingZicBytes = await session.downloadFile(
+                normalizedZicFilename,
+              );
+            } catch (_) {
+              existingZicBytes = null;
+            }
+          }
+        }
+
+        final incomingBytes = zd2Bytes.length + (effectiveZicBytes?.length ?? 0);
+        final replacedBytes =
+            (existingZd2Bytes?.length ?? 0) + (existingZicBytes?.length ?? 0);
         if (!ZoomFlashSafetyPolicy.hasSufficientFreeSpace(
           freeBytes: flashBefore.freeBytes,
-          incomingFileBytes: zd2Bytes.length,
+          incomingFileBytes: incomingBytes,
           replacedFileBytes: replacedBytes,
         )) {
           final projectedFree =
-              flashBefore.freeBytes + replacedBytes - zd2Bytes.length;
+              flashBefore.freeBytes + replacedBytes - incomingBytes;
+          final sizeDetail = normalizedZicFilename != null
+              ? '"$normalizedFilename" + "$normalizedZicFilename" '
+                  '(${ZoomFlashStorageInfo.formatByteCount(incomingBytes)})'
+              : '"$normalizedFilename" '
+                  '(${ZoomFlashStorageInfo.formatByteCount(incomingBytes)})';
           throw ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.insufficientFreeSpace,
             message:
-                'Insufficient pedal flash headroom: installing "$normalizedFilename" '
-                '(${ZoomFlashStorageInfo.formatByteCount(zd2Bytes.length)}) would leave '
+                'Not enough free flash space on the pedal: installing $sizeDetail would leave '
                 '${ZoomFlashStorageInfo.formatByteCount(projectedFree < 0 ? 0 : projectedFree)}, '
-                'below the ${ZoomFlashStorageInfo.formatByteCount(ZoomFlashSafetyPolicy.minFreeSpaceBytes)} safety floor.',
+                'below the ${ZoomFlashStorageInfo.formatByteCount(ZoomFlashSafetyPolicy.minFreeSpaceBytes)} safety reserve. '
+                'Remove an unused effect first to free space.',
           );
         }
 
@@ -386,12 +438,13 @@ class ZoomOnboardEffectManager {
           onProgress,
           stage: 'backing_up',
           message: 'Saving immutable local safety backup...',
-          fraction: 0.35,
+          fraction: 0.34,
         );
 
-        final modelName = _resolveModelName(doc, activeFamily);
+        final modelName = _resolveModelName(activeFamily);
         final FlstBackupEntry flstBackup;
         Zd2BackupEntry? previousZd2Backup;
+        ZicBackupEntry? previousZicBackup;
         try {
           flstBackup = await backupRepository.saveBackup(
             modelName: modelName,
@@ -404,15 +457,24 @@ class ZoomOnboardEffectManager {
               bytes: existingZd2Bytes,
             );
           }
+          if (normalizedZicFilename != null && existingZicBytes != null) {
+            previousZicBackup = await backupRepository.saveZicBackup(
+              modelName: modelName,
+              zicFilename: normalizedZicFilename,
+              bytes: existingZicBytes,
+            );
+          }
         } catch (err) {
           throw ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.backupFailed,
-            message: 'Failed to persist pre-write local backup: $err',
+            message: 'Could not save the pre-write local backup: $err',
             cause: err,
           );
         }
 
         // Build and pre-verify updated FLST_SEQ.ZT2 BEFORE sending any write SysEx.
+        // Note: .ZIC companion icons are NEVER added to FLST_SEQ.ZT2; the pedal
+        // associates them automatically by matching base filename.
         final versionStr = (parsed.version != null &&
                 parsed.version!.trim().isNotEmpty &&
                 parsed.version!.trim().length <= 4)
@@ -457,12 +519,60 @@ class ZoomOnboardEffectManager {
           );
         }
 
-        // Step A: Upload .ZD2 first (with read-back verification).
+        // Step A1: Upload companion .ZIC icon BEFORE .ZD2 (with read-back verification).
+        if (normalizedZicFilename != null && effectiveZicBytes != null) {
+          _emitProgress(
+            onProgress,
+            stage: 'uploading_zic',
+            message: 'Uploading $normalizedZicFilename...',
+            fraction: 0.40,
+          );
+          try {
+            await session.uploadFile(
+              normalizedZicFilename,
+              effectiveZicBytes,
+              deleteExistingFirst: true,
+              verifyReadBack: true,
+              onProgress: (sent, total) {
+                final frac = total > 0 ? 0.40 + 0.12 * (sent / total) : 0.46;
+                _emitProgress(
+                  onProgress,
+                  stage: 'uploading_zic',
+                  message:
+                      'Uploading $normalizedZicFilename ($sent / $total bytes)...',
+                  fraction: frac.clamp(0.0, 1.0),
+                );
+              },
+            );
+          } catch (err) {
+            _logError('Upload of companion icon "$normalizedZicFilename" failed: $err');
+            if (existingZicBytes == null) {
+              try {
+                await session.deleteFile(
+                  normalizedZicFilename,
+                  ignoreNotFound: true,
+                );
+                _logInfo(
+                  'Cleaned up partial icon "$normalizedZicFilename" after upload failure.',
+                );
+              } catch (cleanupErr) {
+                _logWarn(
+                  'Best-effort cleanup of "$normalizedZicFilename" failed: $cleanupErr',
+                );
+              }
+            }
+            rethrow;
+          }
+        }
+
+        // Step A2: Upload .ZD2 next (with read-back verification).
+        final zd2StartFrac = normalizedZicFilename != null ? 0.54 : 0.45;
+        final zd2SpanFrac = normalizedZicFilename != null ? 0.28 : 0.35;
         _emitProgress(
           onProgress,
           stage: 'uploading_zd2',
           message: 'Uploading $normalizedFilename...',
-          fraction: 0.45,
+          fraction: zd2StartFrac,
         );
         try {
           await session.uploadFile(
@@ -471,7 +581,9 @@ class ZoomOnboardEffectManager {
             deleteExistingFirst: true,
             verifyReadBack: true,
             onProgress: (sent, total) {
-              final frac = total > 0 ? 0.45 + 0.35 * (sent / total) : 0.65;
+              final frac = total > 0
+                  ? zd2StartFrac + zd2SpanFrac * (sent / total)
+                  : zd2StartFrac + zd2SpanFrac * 0.5;
               _emitProgress(
                 onProgress,
                 stage: 'uploading_zd2',
@@ -494,10 +606,25 @@ class ZoomOnboardEffectManager {
               );
             }
           }
+          if (normalizedZicFilename != null && existingZicBytes == null) {
+            try {
+              await session.deleteFile(
+                normalizedZicFilename,
+                ignoreNotFound: true,
+              );
+              _logInfo(
+                'Cleaned up newly uploaded icon "$normalizedZicFilename" after .ZD2 upload failure.',
+              );
+            } catch (cleanupErr) {
+              _logWarn(
+                'Best-effort cleanup of "$normalizedZicFilename" failed: $cleanupErr',
+              );
+            }
+          }
           rethrow;
         }
 
-        // Step B: Upload updated FLST_SEQ.ZT2 second (with automatic rollback on failure).
+        // Step B: Upload updated FLST_SEQ.ZT2 last (with automatic rollback on failure).
         _emitProgress(
           onProgress,
           stage: 'updating_flst',
@@ -542,16 +669,20 @@ class ZoomOnboardEffectManager {
         _emitProgress(
           onProgress,
           stage: 'complete',
-          message: 'Installed $normalizedFilename successfully.',
+          message: normalizedZicFilename != null
+              ? 'Installed $normalizedFilename + $normalizedZicFilename successfully.'
+              : 'Installed $normalizedFilename successfully.',
           fraction: 1.0,
         );
 
         return ZoomEffectInstallResult(
           parsedEffect: parsed,
           filename: normalizedFilename,
+          zicFilename: normalizedZicFilename,
           wasOverwrite: wasOverwrite,
           flstBackup: flstBackup,
           previousZd2Backup: previousZd2Backup,
+          previousZicBackup: previousZicBackup,
           flstParseResult: verifiedDoc.toParseResult(),
           flashStorageInfo: flashAfter,
         );
@@ -622,7 +753,7 @@ class ZoomOnboardEffectManager {
           throw ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.protectedFilename,
             message:
-                'Refused to remove protected system file "${targetEntry.filename}".',
+                '"${targetEntry.filename}" is a protected Zoom system file and cannot be removed.',
           );
         }
 
@@ -633,7 +764,7 @@ class ZoomOnboardEffectManager {
           fraction: 0.30,
         );
 
-        final modelName = _resolveModelName(doc, activeFamily);
+        final modelName = _resolveModelName(activeFamily);
         final FlstBackupEntry flstBackup;
         try {
           flstBackup = await backupRepository.saveBackup(
@@ -643,7 +774,7 @@ class ZoomOnboardEffectManager {
         } catch (err) {
           throw ZoomEffectSafetyException(
             code: ZoomEffectSafetyErrorCode.backupFailed,
-            message: 'Failed to persist pre-remove $flstFilename backup: $err',
+            message: 'Could not save pre-remove $flstFilename backup: $err',
             cause: err,
           );
         }
@@ -668,7 +799,7 @@ class ZoomOnboardEffectManager {
             throw ZoomEffectSafetyException(
               code: ZoomEffectSafetyErrorCode.backupFailed,
               message:
-                  'Failed to persist pre-remove backup of "${targetEntry.filename}": $err',
+                  'Could not save pre-remove backup of "${targetEntry.filename}": $err',
               cause: err,
             );
           }
@@ -678,7 +809,7 @@ class ZoomOnboardEffectManager {
               code: ZoomEffectSafetyErrorCode.missingFileOnFlash,
               message:
                   'Could not download "${targetEntry.filename}" from flash for backup ($downloadError). '
-                  'Aborting removal before modifying $flstFilename.',
+                  'Removal stopped before modifying $flstFilename.',
               cause: downloadError,
             );
           }
@@ -688,7 +819,7 @@ class ZoomOnboardEffectManager {
               code: ZoomEffectSafetyErrorCode.missingFileOnFlash,
               message:
                   'File "${targetEntry.filename}" still exists on flash but could not be downloaded for backup ($downloadError). '
-                  'Aborting removal.',
+                  'Removal stopped before making changes.',
               cause: downloadError,
             );
           }
@@ -696,6 +827,46 @@ class ZoomOnboardEffectManager {
             'Proceeding with missing-file cleanup for "${targetEntry.filename}" '
             '(${targetEntry.effectId}): confirmed absent on flash.',
           );
+        }
+
+        // Check for companion <STEM>.ZIC icon on flash; if present, back up
+        // to backups/zic/ before modifying FLST_SEQ.ZT2. If absent, skip silently.
+        final zicFilename =
+            Zd2Parser.deriveCompanionZicFilename(targetEntry.filename);
+        bool hasCompanionZic = false;
+        ZicBackupEntry? zicBackup;
+        if (zicFilename.isNotEmpty) {
+          try {
+            hasCompanionZic = await session.fileExists(zicFilename);
+          } catch (_) {
+            hasCompanionZic = false;
+          }
+          if (hasCompanionZic) {
+            Uint8List? downloadedZic;
+            try {
+              downloadedZic = await session.downloadFile(zicFilename);
+            } catch (err) {
+              _logWarn(
+                'Could not download companion icon "$zicFilename" for backup: $err',
+              );
+            }
+            if (downloadedZic != null) {
+              try {
+                zicBackup = await backupRepository.saveZicBackup(
+                  modelName: modelName,
+                  zicFilename: zicFilename,
+                  bytes: downloadedZic,
+                );
+              } catch (err) {
+                throw ZoomEffectSafetyException(
+                  code: ZoomEffectSafetyErrorCode.backupFailed,
+                  message:
+                      'Could not save pre-remove backup of "$zicFilename": $err',
+                  cause: err,
+                );
+              }
+            }
+          }
         }
 
         // Build and pre-verify updated FLST_SEQ.ZT2 without targetId.
@@ -763,14 +934,25 @@ class ZoomOnboardEffectManager {
           );
         }
 
-        // Step B: Delete .ZD2 last.
+        // Step B: Delete .ZD2.
         _emitProgress(
           onProgress,
           stage: 'deleting_zd2',
           message: 'Deleting ${targetEntry.filename} from pedal flash...',
-          fraction: 0.85,
+          fraction: 0.80,
         );
         await session.deleteFile(targetEntry.filename, ignoreNotFound: true);
+
+        // Step C: Delete companion .ZIC if it existed on the pedal.
+        if (hasCompanionZic && zicFilename.isNotEmpty) {
+          _emitProgress(
+            onProgress,
+            stage: 'deleting_zic',
+            message: 'Deleting $zicFilename from pedal flash...',
+            fraction: 0.88,
+          );
+          await session.deleteFile(zicFilename, ignoreNotFound: true);
+        }
 
         _emitProgress(
           onProgress,
@@ -783,14 +965,18 @@ class ZoomOnboardEffectManager {
         _emitProgress(
           onProgress,
           stage: 'complete',
-          message: 'Removed ${targetEntry.filename} successfully.',
+          message: hasCompanionZic
+              ? 'Removed ${targetEntry.filename} and $zicFilename successfully.'
+              : 'Removed ${targetEntry.filename} successfully.',
           fraction: 1.0,
         );
 
         return ZoomEffectRemoveResult(
           removedEntry: targetEntry,
+          removedZicFilename: hasCompanionZic ? zicFilename : null,
           flstBackup: flstBackup,
           zd2Backup: zd2Backup,
+          zicBackup: zicBackup,
           flstParseResult: verifiedDoc.toParseResult(),
           flashStorageInfo: flashAfter,
         );
@@ -839,14 +1025,7 @@ class ZoomOnboardEffectManager {
           fraction: 0.25,
         );
         final liveFlstBytes = await session.downloadFile(flstFilename);
-
-        String modelName = activeFamily.displayName;
-        try {
-          final liveDoc = FlstSeqDocument.parse(liveFlstBytes);
-          modelName = _resolveModelName(liveDoc, activeFamily);
-        } catch (_) {
-          modelName = _resolveModelName(backupDoc, activeFamily);
-        }
+        final modelName = _resolveModelName(activeFamily);
 
         _emitProgress(
           onProgress,
@@ -917,7 +1096,7 @@ class ZoomOnboardEffectManager {
       throw ZoomEffectSafetyException(
         code: ZoomEffectSafetyErrorCode.unsupportedDevice,
         message:
-            'Target device ${activeFamily.displayName} (${targetGen.displayName}) does not support Zoom .ZD2 installation.',
+            '${activeFamily.displayName} (${targetGen.displayName}) does not support Zoom .ZD2 effect installation.',
       );
     }
 
@@ -926,8 +1105,9 @@ class ZoomOnboardEffectManager {
       throw ZoomEffectSafetyException(
         code: ZoomEffectSafetyErrorCode.incompatibleGeneration,
         message:
-            'Refused to install "${parsed.name}" (${parsed.effectId}): hardware generation is unknown or unspecified in .ZD2 targetMask '
-            '(0x${parsed.targetMask.toRadixString(16).toUpperCase().padLeft(8, '0')}).',
+            'Cannot install "${parsed.name}" (${parsed.effectId}): the .ZD2 target mask '
+            '(0x${parsed.targetMask.toRadixString(16).toUpperCase().padLeft(8, '0')}) '
+            'does not identify a supported Zoom pedal generation. Use a .ZD2 file built for ${targetGen.displayName}.',
       );
     }
 
@@ -935,8 +1115,9 @@ class ZoomOnboardEffectManager {
       throw ZoomEffectSafetyException(
         code: ZoomEffectSafetyErrorCode.incompatibleGeneration,
         message:
-            'Refused to install "${parsed.name}" (${parsed.effectId}): effect targets '
-            '${effectGen.displayName} and is incompatible with ${targetGen.displayName}.',
+            'Cannot install "${parsed.name}" (${parsed.effectId}): this effect targets '
+            '${effectGen.displayName}, while the connected pedal is ${activeFamily.displayName} (${targetGen.displayName}). '
+            'Use a ${targetGen.displayName} .ZD2 file instead.',
       );
     }
   }
@@ -999,15 +1180,11 @@ class ZoomOnboardEffectManager {
     }
   }
 
-  static String _resolveModelName(
-    FlstSeqDocument doc,
-    DeviceFamily activeFamily,
-  ) {
-    final fromHeader = doc.deviceName?.trim();
-    if (fromHeader != null && fromHeader.isNotEmpty) {
-      return fromHeader;
-    }
-    return activeFamily.displayName;
+  /// Always derives backup filename prefixes from the active connected
+  /// [DeviceFamily] (e.g., `'MS-60B+'` -> `'MS_60B_PLUS'`) rather than the
+  /// `FLST_SEQ.ZT2` header record, which contains `'BLANK.ZD2'` on MS+ pedals.
+  static String _resolveModelName(DeviceFamily activeFamily) {
+    return FlstBackupRepository.modelNameForDeviceFamily(activeFamily);
   }
 
   static void _emitProgress(

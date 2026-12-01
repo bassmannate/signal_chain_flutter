@@ -555,6 +555,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
       return FileSystemFlstBackupRepository(
         backupsDir: paths.flstBackupsDir,
         zd2BackupsDir: paths.zd2BackupsDir,
+        zicBackupsDir: paths.zicBackupsDir,
       );
     } catch (_) {
       return InMemoryFlstBackupRepository();

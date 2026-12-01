@@ -1158,11 +1158,13 @@ class DeviceConnectionController extends ChangeNotifier {
     }
   }
 
-  /// Transactionally installs (or overwrites) a `.ZD2` effect binary onto the
-  /// connected Zoom pedal under the exclusive MIDI transfer lock.
+  /// Transactionally installs (or overwrites) a `.ZD2` effect binary (and
+  /// optional companion `.ZIC` icon) onto the connected Zoom pedal under the
+  /// exclusive MIDI transfer lock.
   Future<ZoomEffectInstallResult> installEffectOnPedal({
     required String filename,
     required Uint8List zd2Bytes,
+    Uint8List? zicBytes,
     bool allowOverwrite = false,
   }) async {
     final lockToken = _acquireOnboardEffectLockOrThrow('install effect');
@@ -1180,6 +1182,7 @@ class DeviceConnectionController extends ChangeNotifier {
       final result = await manager.installEffect(
         filename: filename,
         zd2Bytes: zd2Bytes,
+        zicBytes: zicBytes,
         activeFamily: family,
         allowOverwrite: allowOverwrite,
         onProgress: (progress) {
@@ -1206,10 +1209,33 @@ class DeviceConnectionController extends ChangeNotifier {
               EffectCatalogRegistry.lookupCrossModelSibling(family, normId) ==
                   null;
       if (isCustomEffect) {
-        final customEntry = CustomEffectEntry.fromParsedZd2(result.parsedEffect);
         final repo = customEffectRepository;
+        String? preservedZicFilename = result.zicFilename;
+        String? preservedZicPath;
+        if (repo != null && (zicBytes == null || zicBytes.isEmpty)) {
+          try {
+            final existingList = await repo.loadAll();
+            for (final existing in existingList) {
+              if (existing.effectId == normId &&
+                  existing.generationTag == result.parsedEffect.generation?.name) {
+                preservedZicFilename = existing.zicFilename;
+                preservedZicPath = existing.zicPath;
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+        final customEntry = CustomEffectEntry.fromParsedZd2(
+          result.parsedEffect,
+          zicFilename: preservedZicFilename,
+          zicPath: preservedZicPath,
+        );
         if (repo != null) {
-          await repo.upsert(customEntry, rawBytes: zd2Bytes);
+          await repo.upsert(
+            customEntry,
+            rawBytes: zd2Bytes,
+            zicBytes: (zicBytes != null && zicBytes.isNotEmpty) ? zicBytes : null,
+          );
         }
         EffectCatalogRegistry.registerCustomEffect(
           customEntry.toEffectDefinition(family),

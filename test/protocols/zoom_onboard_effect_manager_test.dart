@@ -940,6 +940,231 @@ void main() {
           expect(h.device.deletedFiles, isNot(contains('BASEAMP.ZD2')));
         });
       });
+
+      group('Companion .ZIC Icon Support & Active-Family Backup Filenames', () {
+        test(
+          'installEffect uploads & read-back verifies .ZIC before .ZD2, excludes .ZIC from FLST_SEQ.ZT2, and uses MS_60B_PLUS backup prefix even when FLST header has BLANK.ZD2',
+          () async {
+            final flstWithBlankHeader = _buildBaseFlst(deviceName: 'BLANK.ZD2');
+            final h = await createHarness(
+              initialFiles: {
+                'FLST_SEQ.ZT2': flstWithBlankHeader,
+                'COMP.ZD2': _buildValidZd2(
+                  effectId: 0x01000010,
+                  groupByte: 0x01,
+                  name: 'COMP',
+                  groupName: 'DYNAMICS',
+                ),
+                'BASEAMP.ZD2': _buildValidZd2(
+                  effectId: 0x04000100,
+                  groupByte: 0x04,
+                  name: 'BASEAMP',
+                  groupName: 'PREAMP',
+                ),
+              },
+            );
+            final newZd2 = _buildValidZd2(
+              effectId: 0x040009A1,
+              groupByte: 0x04,
+              name: 'SHMR PLT',
+              version: '1.00',
+            );
+            final zicBytes = Uint8List.fromList(
+              List<int>.generate(768, (i) => (i * 29 + 5) & 0xFF),
+            );
+
+            final result = await h.manager.installEffect(
+              filename: 'SHMR_PLT.ZD2',
+              zd2Bytes: newZd2,
+              zicBytes: zicBytes,
+              activeFamily: DeviceFamily.zoomMs60bPlus,
+            );
+
+            expect(result.filename, equals('SHMR_PLT.ZD2'));
+            expect(result.zicFilename, equals('SHMR_PLT.ZIC'));
+
+            // Exact upload order: .ZIC first -> .ZD2 second -> FLST_SEQ.ZT2 last.
+            expect(
+              h.device.uploadedFiles,
+              equals(['SHMR_PLT.ZIC', 'SHMR_PLT.ZD2', 'FLST_SEQ.ZT2']),
+            );
+            expect(h.device.readFile('SHMR_PLT.ZIC'), equals(zicBytes));
+            expect(h.device.readFile('SHMR_PLT.ZD2'), equals(newZd2));
+
+            // Read-back verification ran for .ZIC before .ZD2 upload completed.
+            expect(
+              h.device.downloadedFiles.indexOf('SHMR_PLT.ZIC'),
+              lessThan(h.device.downloadedFiles.indexOf('SHMR_PLT.ZD2')),
+            );
+
+            // FLST_SEQ.ZT2 must contain SHMR_PLT.ZD2 and NEVER SHMR_PLT.ZIC.
+            expect(
+              result.flstParseResult.allEntries.any(
+                (e) => e.filename.toUpperCase() == 'SHMR_PLT.ZD2',
+              ),
+              isTrue,
+            );
+            expect(
+              result.flstParseResult.allEntries.any(
+                (e) => e.filename.toUpperCase().endsWith('.ZIC'),
+              ),
+              isFalse,
+            );
+
+            // Backup filename uses active connected device family (MS_60B_PLUS), never BLANK_ZD2.
+            expect(result.flstBackup.sanitizedModel, equals('MS_60B_PLUS'));
+            expect(result.flstBackup.filename, startsWith('MS_60B_PLUS_'));
+            expect(result.flstBackup.filename, isNot(contains('BLANK_ZD2')));
+          },
+        );
+
+        test(
+          'installEffect includes .ZIC size in pre-install free-space floor check and aborts before writing',
+          () async {
+            final h = await createHarness();
+            final newZd2 = _buildValidZd2(
+              effectId: 0x040009A2,
+              groupByte: 0x04,
+              name: 'BIG ICON',
+            );
+            final largeZic = Uint8List(4096);
+            // Enough free space for .ZD2 alone above 100 KiB floor, but NOT for .ZD2 + .ZIC!
+            h.device.overrideFreeBytes =
+                ZoomFlashSafetyPolicy.minFreeSpaceBytes + newZd2.length + 512;
+
+            await expectLater(
+              h.manager.installEffect(
+                filename: 'BIG_ICON.ZD2',
+                zd2Bytes: newZd2,
+                zicBytes: largeZic,
+                activeFamily: DeviceFamily.zoomMs60bPlus,
+              ),
+              throwsA(
+                isA<ZoomEffectSafetyException>().having(
+                  (e) => e.code,
+                  'code',
+                  ZoomEffectSafetyErrorCode.insufficientFreeSpace,
+                ),
+              ),
+            );
+
+            expect(
+              h.transport.sentMessages.where(_isWriteOrDeleteSysEx),
+              isEmpty,
+            );
+          },
+        );
+
+        test(
+          'installEffect aborts cleanly without uploading .ZD2 or modifying FLST_SEQ.ZT2 when .ZIC read-back fails',
+          () async {
+            final h = await createHarness();
+            final originalFlst = h.device.readFile('FLST_SEQ.ZT2')!;
+            final newZd2 = _buildValidZd2(
+              effectId: 0x040009A3,
+              groupByte: 0x04,
+              name: 'BAD ZIC',
+            );
+            final zicBytes = Uint8List.fromList(
+              List<int>.generate(256, (i) => i & 0xFF),
+            );
+            h.device.corruptReadBackFilename = 'BAD_ZIC.ZIC';
+
+            await expectLater(
+              h.manager.installEffect(
+                filename: 'BAD_ZIC.ZD2',
+                zd2Bytes: newZd2,
+                zicBytes: zicBytes,
+                activeFamily: DeviceFamily.zoomMs60bPlus,
+              ),
+              throwsA(isA<ZoomFileTransferException>()),
+            );
+
+            // Neither .ZD2 nor FLST_SEQ.ZT2 were uploaded, and partial .ZIC was cleaned up.
+            expect(h.device.uploadedFiles, equals(['BAD_ZIC.ZIC']));
+            expect(h.device.hasFile('BAD_ZIC.ZIC'), isFalse);
+            expect(h.device.hasFile('BAD_ZIC.ZD2'), isFalse);
+            expect(h.device.readFile('FLST_SEQ.ZT2'), equals(originalFlst));
+          },
+        );
+
+        test(
+          'removeEffect backs up matching .ZIC to backups/zic with MS_60B_PLUS prefix and deletes it after FLST_SEQ.ZT2 and .ZD2',
+          () async {
+            final flstWithBlankHeader = _buildBaseFlst(deviceName: 'BLANK.ZD2');
+            final baseAmpBytes = _buildValidZd2(
+              effectId: 0x04000100,
+              groupByte: 0x04,
+              name: 'BASEAMP',
+              groupName: 'PREAMP',
+            );
+            final baseAmpZic = Uint8List.fromList([0x5A, 0x49, 0x43, 1, 2, 3, 4, 5]);
+            final h = await createHarness(
+              initialFiles: {
+                'FLST_SEQ.ZT2': flstWithBlankHeader,
+                'COMP.ZD2': _buildValidZd2(
+                  effectId: 0x01000010,
+                  groupByte: 0x01,
+                  name: 'COMP',
+                  groupName: 'DYNAMICS',
+                ),
+                'BASEAMP.ZD2': baseAmpBytes,
+                'BASEAMP.ZIC': baseAmpZic,
+              },
+            );
+
+            final result = await h.manager.removeEffect(
+              intEffectId: 0x04000100,
+              activeFamily: DeviceFamily.zoomMs60bPlus,
+            );
+
+            expect(result.removedEntry.filename, equals('BASEAMP.ZD2'));
+            expect(result.removedZicFilename, equals('BASEAMP.ZIC'));
+            expect(result.flstBackup.sanitizedModel, equals('MS_60B_PLUS'));
+            expect(result.zd2Backup, isNotNull);
+            expect(result.zd2Backup!.sanitizedModel, equals('MS_60B_PLUS'));
+            expect(result.zicBackup, isNotNull);
+            expect(result.zicBackup!.sanitizedModel, equals('MS_60B_PLUS'));
+            expect(result.zicBackup!.originalFilename, equals('BASEAMP.ZIC'));
+            expect(
+              result.zicBackup!.filename,
+              startsWith('MS_60B_PLUS_'),
+            );
+            expect(
+              await h.backups.readZicBackup(result.zicBackup!.filename),
+              equals(baseAmpZic),
+            );
+
+            // Both .ZD2 and .ZIC removed from flash, with .ZIC deleted after .ZD2.
+            expect(h.device.hasFile('BASEAMP.ZD2'), isFalse);
+            expect(h.device.hasFile('BASEAMP.ZIC'), isFalse);
+            expect(
+              h.device.deletedFiles.indexOf('BASEAMP.ZD2'),
+              lessThan(h.device.deletedFiles.indexOf('BASEAMP.ZIC')),
+            );
+          },
+        );
+
+        test(
+          'removeEffect skips .ZIC backup and delete silently when no companion .ZIC exists on pedal',
+          () async {
+            final h = await createHarness();
+            expect(h.device.hasFile('BASEAMP.ZIC'), isFalse);
+
+            final result = await h.manager.removeEffect(
+              intEffectId: 0x04000100,
+              activeFamily: DeviceFamily.zoomMs60bPlus,
+            );
+
+            expect(result.removedEntry.filename, equals('BASEAMP.ZD2'));
+            expect(result.removedZicFilename, isNull);
+            expect(result.zicBackup, isNull);
+            expect(await h.backups.listZicBackups(), isEmpty);
+            expect(h.device.hasFile('BASEAMP.ZD2'), isFalse);
+            expect(h.device.deletedFiles, isNot(contains('BASEAMP.ZIC')));
+          },
+        );
+      });
     });
   }
 }

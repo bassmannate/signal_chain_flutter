@@ -1007,6 +1007,10 @@ class ZoomWriteSession extends ZoomReadSession {
     }
 
     // zoomzt2.py file_close(): 60 21 then 60 09 commits the written file.
+    // Real MS+ firmware typically does not emit a SysEx ACK for 60 09, so a
+    // TimeoutException here is expected and harmless when transfer/read-back
+    // succeed. Only escalate a commit timeout to WARN if read-back later fails.
+    bool commitTimedOut = false;
     if (_service.transport.isConnected) {
       try {
         final commit = ZoomFileTransferService.buildCloseFinalizeMessage(
@@ -1018,6 +1022,8 @@ class ZoomWriteSession extends ZoomReadSession {
           timeout: _service.closeAckTimeout,
         );
         _service._logControl('RX commit("$tail")', ack);
+      } on TimeoutException {
+        commitTimedOut = true;
       } catch (e) {
         _service._logMessage('WARN commit("$tail") failed: $e');
       }
@@ -1032,8 +1038,23 @@ class ZoomWriteSession extends ZoomReadSession {
 
     if (verifyReadBack) {
       _ensureActive();
-      final readBack = await downloadFile(tail);
+      final Uint8List readBack;
+      try {
+        readBack = await downloadFile(tail);
+      } catch (_) {
+        if (commitTimedOut) {
+          _service._logMessage(
+            'WARN commit("$tail") did not receive a 60 09 ACK before read-back failed.',
+          );
+        }
+        rethrow;
+      }
       if (!listEquals(readBack, data)) {
+        if (commitTimedOut) {
+          _service._logMessage(
+            'WARN commit("$tail") did not receive a 60 09 ACK before read-back mismatch.',
+          );
+        }
         final mismatchIdx = _firstMismatchIndex(data, readBack);
         final msg =
             'Read-back verification failed for "$tail": '

@@ -9,6 +9,7 @@ class AppStoragePaths {
   final Directory customEffectsDir;
   final Directory flstBackupsDir;
   final Directory zd2BackupsDir;
+  final Directory zicBackupsDir;
   final File preferencesFile;
 
   const AppStoragePaths._({
@@ -18,12 +19,13 @@ class AppStoragePaths {
     required this.customEffectsDir,
     required this.flstBackupsDir,
     required this.zd2BackupsDir,
+    required this.zicBackupsDir,
     required this.preferencesFile,
   });
 
   /// Constructs [AppStoragePaths] with `presets/`, `setlists/`,
-  /// `custom_effects/`, `backups/flst_seq/`, `backups/zd2/`, and
-  /// `preferences.json` located under [root].
+  /// `custom_effects/`, `backups/flst_seq/`, `backups/zd2/`, `backups/zic/`,
+  /// and `preferences.json` located under [root].
   factory AppStoragePaths.fromRoot(Directory root) {
     final normalizedPath = _stripTrailingSeparators(root.path);
     final normalizedRoot = Directory(normalizedPath);
@@ -38,6 +40,9 @@ class AppStoragePaths {
       ),
       zd2BackupsDir: Directory(
         '$normalizedPath${sep}backups${sep}zd2',
+      ),
+      zicBackupsDir: Directory(
+        '$normalizedPath${sep}backups${sep}zic',
       ),
       preferencesFile: File('$normalizedPath${sep}preferences.json'),
     );
