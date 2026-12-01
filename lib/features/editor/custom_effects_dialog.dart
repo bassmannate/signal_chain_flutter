@@ -10,6 +10,7 @@ import '../../core/import/zic_companion_finder.dart';
 import '../../core/storage/custom_effect_repository.dart';
 import '../../core/storage/flst_backup_repository.dart';
 import '../../core/zd2/flst_seq_parser.dart';
+import '../../core/zd2/zd2_category_remapper.dart';
 import '../../core/zd2/zd2_parser.dart';
 import '../../models/device_family.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
@@ -280,6 +281,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         EffectCatalogRegistry.registerCustomEffect(
           entry.toEffectDefinition(),
           generation: entry.generation,
+          groupByte: entry.groupByte > 0 ? entry.groupByte : null,
           notify: false,
         );
       }
@@ -875,6 +877,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         EffectCatalogRegistry.registerCustomEffect(
           entry.toEffectDefinition(),
           generation: entry.generation,
+          groupByte: entry.groupByte > 0 ? entry.groupByte : null,
         );
         anyImported = true;
         importedZd2Count++;
@@ -1051,6 +1054,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     EffectCatalogRegistry.registerCustomEffect(
       removed.toEffectDefinition(),
       generation: removed.generation,
+      groupByte: removed.groupByte > 0 ? removed.groupByte : null,
     );
     widget.editorController.refreshEffectDefinitionsFromCatalog();
 
@@ -1286,6 +1290,8 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         collisionMessage != null ||
         breachesFloor;
 
+    final remapPlan = Zd2CategoryRemapper.planRemap(parsed, family);
+    bool remapCategoryToDevice = remapPlan.canRemap;
     bool overwriteConfirmed = !isExactOverwrite;
 
     if (!mounted) return;
@@ -1295,6 +1301,38 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         return StatefulBuilder(
           builder: (context, setDialogState) {
             final canConfirm = !hasBlockingIssue && overwriteConfirmed;
+            final bool willRemapCategory =
+                remapPlan.canRemap && remapCategoryToDevice;
+            final String categoryPreviewValue;
+            final Color? categoryPreviewColor;
+            if (willRemapCategory) {
+              final targetCat = remapPlan.targetCategory!;
+              categoryPreviewValue =
+                  '${targetCat.hardwareName} (${targetCat.formattedGroupByte}, '
+                  'remapped from ${ZoomDeviceCategory.formatGroupByte(remapPlan.originalGroupByte)})';
+              categoryPreviewColor = StudioTheme.colorConnected;
+            } else if (remapPlan.canRemap) {
+              final origLabel = parsed.groupName.isNotEmpty
+                  ? parsed.groupName
+                  : FlstSeqParser.groupNameForByte(parsed.groupByte);
+              categoryPreviewValue =
+                  '$origLabel (${ZoomDeviceCategory.formatGroupByte(parsed.groupByte)}, original)';
+              categoryPreviewColor = null;
+            } else if (remapPlan.targetCategory != null) {
+              categoryPreviewValue =
+                  '${remapPlan.targetCategory!.hardwareName} '
+                  '(${ZoomDeviceCategory.formatGroupByte(parsed.groupByte)})';
+              categoryPreviewColor = null;
+            } else if (parsed.groupName.isNotEmpty) {
+              categoryPreviewValue =
+                  '${parsed.groupName} (${ZoomDeviceCategory.formatGroupByte(parsed.groupByte)})';
+              categoryPreviewColor = null;
+            } else {
+              categoryPreviewValue =
+                  ZoomDeviceCategory.formatGroupByte(parsed.groupByte);
+              categoryPreviewColor = null;
+            }
+
             return AlertDialog(
               key: const Key('install_confirm_dialog'),
               backgroundColor: StudioTheme.surfaceElevated,
@@ -1348,8 +1386,15 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                             : Colors.white54,
                       ),
                       _PreviewRow(
+                        label: 'Category',
+                        value: categoryPreviewValue,
+                        valueColor: categoryPreviewColor,
+                      ),
+                      _PreviewRow(
                         label: 'Effect ID',
-                        value: parsed.effectId,
+                        value: willRemapCategory
+                            ? '${parsed.effectId} (unchanged)'
+                            : parsed.effectId,
                         monospace: true,
                       ),
                       _PreviewRow(
@@ -1442,6 +1487,55 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                           text:
                               'Not enough free flash space: installing here would leave less than the 100 KiB safety reserve. '
                               'Remove an unused effect on the pedal first to free space.',
+                        ),
+                      ],
+                      if (remapPlan.canRemap && !hasBlockingIssue) ...[
+                        const SizedBox(height: 8),
+                        Material(
+                          color: StudioTheme.colorConnected
+                              .withValues(alpha: 0.08),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            side: BorderSide(
+                              color: StudioTheme.colorConnected
+                                  .withValues(alpha: 0.45),
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            child: SwitchListTile(
+                              key: const Key('install_remap_category_toggle'),
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              activeThumbColor: StudioTheme.colorConnected,
+                              value: remapCategoryToDevice,
+                              onChanged: (v) => setDialogState(
+                                () => remapCategoryToDevice = v,
+                              ),
+                              title: Text(
+                                'Place in native category on pedal (${remapPlan.targetCategory!.hardwareName})',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Remaps only the uploaded .ZD2 group byte '
+                                '(${ZoomDeviceCategory.formatGroupByte(remapPlan.originalGroupByte)} → '
+                                '${remapPlan.targetCategory!.formattedGroupByte}) & CRC32 in memory. '
+                                'Effect ID and local library file stay untouched.',
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                       if (isExactOverwrite && !hasBlockingIssue) ...[
@@ -1565,6 +1659,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         zd2Bytes: zd2Bytes,
         zicBytes: effectiveZicBytes,
         allowOverwrite: isExactOverwrite,
+        remapCategoryToDevice: remapPlan.canRemap && remapCategoryToDevice,
       );
       await _loadEntries();
       await _loadBackups();
@@ -1572,10 +1667,16 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       final iconSuffix = result.zicFilename != null
           ? ' + ${result.zicFilename}'
           : '';
+      final remapSuffix = result.wasCategoryRemapped &&
+              result.targetCategoryName != null &&
+              result.targetGroupByte != null
+          ? ' Placed in ${result.targetCategoryName} '
+              '(${ZoomDeviceCategory.formatGroupByte(result.targetGroupByte!)}).'
+          : '';
       setState(() {
         _operationSuccessBanner =
             '${result.wasOverwrite ? 'Overwrote' : 'Installed'} '
-            '"${result.parsedEffect.name}" (${result.filename}$iconSuffix) on pedal. '
+            '"${result.parsedEffect.name}" (${result.filename}$iconSuffix) on pedal.$remapSuffix '
             'FLST_SEQ.ZT2 backed up locally.';
       });
     } on ZoomEffectSafetyException catch (e) {

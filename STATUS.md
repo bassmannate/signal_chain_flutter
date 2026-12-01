@@ -1,12 +1,30 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Phase 3 + Companion `.ZIC` Icon Support & Pre-`v1.4.0` Polish Complete *(version bump to `1.4.0+5` still deferred until hardware verification)*  
-**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Companion `.ZIC` Support & Pre-`v1.4.0` Polish Completed  
-**Last Updated:** 2026-11-30
+**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Category-Only Native Remapping & Pedal-Matched Effect Palette Sync Complete *(version bump to `1.4.0+5` still deferred until hardware verification)*  
+**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Category-Only Native `.ZD2` Remapping & Pedal-Matched Effect Palette Sync Completed  
+**Last Updated:** 2026-12-01
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Milestone 2 — Category-Only Native `.ZD2` Group Remapping & Pedal-Matched Effect Palette Sync
+*Status:* **Completed** *(Version held at `1.3.0+4`; 32-bit Effect IDs & stored `.ZD2` files on disk untouched)*
+- [x] **Pure-Dart Category-Only `.ZD2` Remapper (`lib/core/zd2/zd2_category_remapper.dart`):**
+  * Added zero-dependency `Zd2CategoryRemapper` mapping parsed `.ZD2` `groupName` (case-insensitive across Zoom MS+ & Zoom Four aliases such as `REVERB`, `DELAY`, `SFX`, `MODULATION`, `DYNAMICS`, `FILTER`, `DRIVE`/`OVERDRIVE`, `PITCH`/`PITCH SHIFT`, `SYNTH`, `AMP`/`BASS AMP`, `CABINET`, `EQ`) to the active device family's native hardware category group byte (e.g., on `MS-60B+`: `REVERB` → `0x0B`, `DELAY` → `0x0A`, `SFX` → `0x09`, `MODULATION` → `0x06`, `PITCH SHIFT` → `0x07`, `SYNTH` → `0x08`).
+  * Produces an in-memory copy updating **ONLY** byte `0x5F` (`group`) and recalculating the header inverted IEEE 802.3 CRC32 at `0x08`, leaving the 32-bit Effect ID at `0x60` and all DSP/parameter chunks completely unchanged, validated via `Zd2Parser.parse()` before returning (or returning original bytes untouched when already matched or unmapped).
+- [x] **Install Dialog & Transactional Transfer Integration (`lib/protocols/zoom_onboard_effect_manager.dart`, `lib/features/connection/device_connection_controller.dart`, `lib/features/editor/custom_effects_dialog.dart`):**
+  * Added a default-ON **"Place in native category on pedal (...)"** toggle in the Install Effect to Pedal confirmation dialog whenever a cross-model `.ZD2` maps to a different native group byte, showing the remapped target category alongside `Effect ID: 0xXXXXXXXX (unchanged)`.
+  * Preserved all Effect ID collision checks intact, uploaded the in-memory category-remapped `.ZD2` (with byte-for-byte read-back verification) alongside the unchanged `<STEM>.ZIC`, registered the entry under the target `group` byte with unchanged 32-bit ID in `FLST_SEQ.ZT2`, and kept local library `.ZD2` binaries completely unmodified on disk.
+- [x] **Pedal-Matched Effect Palette Routing & Live Refresh (`lib/protocols/catalogs/effect_catalog.dart`, `lib/core/storage/custom_effect_repository.dart`, `lib/features/editor/effect_bank_palette_widget.dart`, `lib/features/editor/effect_picker_dialog.dart`, `lib/main.dart`):**
+  * Routed installed non-stock effects in the Effect Palette & Effect Picker by live installed `FLST_SEQ.ZT2` `group` byte first (falling back to `.ZD2` header `0x5F` `group`, then `(effectId >> 24) & 0xFF`, then `'Custom'`) mapped through the active device family's category table, retaining subtle cross-model/custom provenance badges inside matched native category tabs and keeping `'Custom'` as a secondary convenience view listing all installed non-stock effects with identical slot insertion.
+  * Refreshed both matched category tabs and `'Custom'` live immediately after install, remove, or restore without requiring a reconnect.
+- [x] **Automated Verification:**
+  * Added unit & widget tests in `test/core/zd2/zd2_category_remapper_test.dart`, `test/protocols/zoom_onboard_effect_manager_test.dart`, and `test/features/editor/custom_effects_ui_test.dart`.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **589 passing tests** (0 failures).
+
+---
 
 ### 🟢 Milestone 2 — Companion `.ZIC` Icon Support & Pre-`v1.4.0` Polish Bundle
 *Status:* **Completed** *(Version held at `1.3.0+4`; Effect Palette / patch editor untouched)*

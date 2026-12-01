@@ -594,6 +594,7 @@ class DeviceConnectionController extends ChangeNotifier {
     _onboardEffectOperationProgress = null;
     _onboardEffectOperationError = null;
     EffectCatalogRegistry.clearInstalledCrossModelEffects();
+    EffectCatalogRegistry.clearInstalledFlstGroupBytes(null, false);
     if (notify) {
       notifyListeners();
     }
@@ -711,7 +712,6 @@ class DeviceConnectionController extends ChangeNotifier {
       final failedCustomFilenames = <String>[];
       final failedCustomEffects = <FailedCustomEffectDiscovery>[];
       final customToDownload = <FlstEffectEntry>[];
-      bool anyCustomRegistered = false;
 
       await service.runReadSession<void>(
         (session) async {
@@ -875,9 +875,9 @@ class DeviceConnectionController extends ChangeNotifier {
               EffectCatalogRegistry.registerCustomEffect(
                 customEntry.toEffectDefinition(family),
                 generation: customEntry.generation,
+                groupByte: customEntry.groupByte > 0 ? customEntry.groupByte : null,
                 notify: false,
               );
-              anyCustomRegistered = true;
 
               final normId =
                   CustomEffectEntry.normalizeEffectId(customEntry.effectId);
@@ -927,17 +927,24 @@ class DeviceConnectionController extends ChangeNotifier {
       _discoveredCrossModelIds = Set<String>.unmodifiable(crossModelIds);
       _discoveredCustomIds = Set<String>.unmodifiable(cachedCustomIds);
 
-      // Update runtime cross-model overlay (and notify catalog listeners if custom
-      // effects were registered even when crossModelIds was unchanged).
+      // Update runtime FLST_SEQ group-byte table & cross-model overlay
+      // (and notify catalog listeners so palette categories stay synced).
+      final flstGroupBytesById = <String, int>{
+        for (final entry in flst.installedEntries)
+          CustomEffectEntry.normalizeEffectId(entry.effectId): entry.groupByte,
+      };
       final revisionBefore = EffectCatalogRegistry.catalogRevision.value;
+      EffectCatalogRegistry.setInstalledFlstGroupBytes(
+        family,
+        flstGroupBytesById,
+        notify: false,
+      );
       EffectCatalogRegistry.setInstalledCrossModelEffects(
         family,
         crossModelIds,
+        notify: false,
       );
-      if (anyCustomRegistered &&
-          EffectCatalogRegistry.catalogRevision.value == revisionBefore) {
-        EffectCatalogRegistry.catalogRevision.value = revisionBefore + 1;
-      }
+      EffectCatalogRegistry.catalogRevision.value = revisionBefore + 1;
 
       // Immediately re-hydrate any open editor patch so newly discovered custom
       // effects upgrade from Unknown to their real name & parameters.
@@ -993,6 +1000,7 @@ class DeviceConnectionController extends ChangeNotifier {
         _discoveredStockIds = const {};
         _discoveredCrossModelIds = const {};
         _discoveredCustomIds = const {};
+        EffectCatalogRegistry.clearInstalledFlstGroupBytes(family, false);
         EffectCatalogRegistry.clearInstalledCrossModelEffects(family);
 
         final reason = e is TimeoutException
@@ -1049,6 +1057,16 @@ class DeviceConnectionController extends ChangeNotifier {
     _discoveredStockIds = Set<String>.unmodifiable(stockIds);
     _discoveredCrossModelIds = Set<String>.unmodifiable(crossModelIds);
     _discoveredCustomIds = Set<String>.unmodifiable(customIds);
+    final flstGroupBytesById = <String, int>{
+      for (final entry in _installedFlstEntries)
+        CustomEffectEntry.normalizeEffectId(entry.effectId): entry.groupByte,
+    };
+    EffectCatalogRegistry.clearInstalledFlstGroupBytes(null, false);
+    EffectCatalogRegistry.setInstalledFlstGroupBytes(
+      family,
+      flstGroupBytesById,
+      notify: false,
+    );
     EffectCatalogRegistry.clearInstalledCrossModelEffects();
     EffectCatalogRegistry.setInstalledCrossModelEffects(family, crossModelIds);
   }
@@ -1144,12 +1162,27 @@ class DeviceConnectionController extends ChangeNotifier {
       _flashStorageInfo = flashInfo;
     }
 
+    final flstGroupBytesById = <String, int>{
+      for (final entry in flst.installedEntries)
+        CustomEffectEntry.normalizeEffectId(entry.effectId): entry.groupByte,
+    };
     final revisionBefore = EffectCatalogRegistry.catalogRevision.value;
-    EffectCatalogRegistry.setInstalledCrossModelEffects(family, crossModelIds);
-    if (forceCatalogNotify &&
-        EffectCatalogRegistry.catalogRevision.value == revisionBefore) {
-      EffectCatalogRegistry.catalogRevision.value = revisionBefore + 1;
-    }
+    EffectCatalogRegistry.setInstalledFlstGroupBytes(
+      family,
+      flstGroupBytesById,
+      notify: false,
+    );
+    EffectCatalogRegistry.setInstalledCrossModelEffects(
+      family,
+      crossModelIds,
+      notify: false,
+    );
+    // Always notify catalog listeners on inventory update so Effect Palette
+    // tabs (matched categories + Custom) refresh immediately without reconnect.
+    EffectCatalogRegistry.catalogRevision.value =
+        forceCatalogNotify || EffectCatalogRegistry.catalogRevision.value == revisionBefore
+            ? revisionBefore + 1
+            : EffectCatalogRegistry.catalogRevision.value;
 
     if (_editor != null) {
       try {
@@ -1166,6 +1199,7 @@ class DeviceConnectionController extends ChangeNotifier {
     required Uint8List zd2Bytes,
     Uint8List? zicBytes,
     bool allowOverwrite = false,
+    bool remapCategoryToDevice = true,
   }) async {
     final lockToken = _acquireOnboardEffectLockOrThrow('install effect');
     final family = _activeFamily;
@@ -1185,6 +1219,7 @@ class DeviceConnectionController extends ChangeNotifier {
         zicBytes: zicBytes,
         activeFamily: family,
         allowOverwrite: allowOverwrite,
+        remapCategoryToDevice: remapCategoryToDevice,
         onProgress: (progress) {
           if (_isDisposed) return;
           _onboardEffectOperationStatus = progress.message;
@@ -1229,6 +1264,10 @@ class DeviceConnectionController extends ChangeNotifier {
           result.parsedEffect,
           zicFilename: preservedZicFilename,
           zicPath: preservedZicPath,
+        ).copyWith(
+          // Preserve the original unmodified .ZD2 header group byte in the local
+          // library so disk files & metadata remain untouched when remapped on upload.
+          groupByte: result.originalGroupByte ?? result.parsedEffect.groupByte,
         );
         if (repo != null) {
           await repo.upsert(
@@ -1240,6 +1279,7 @@ class DeviceConnectionController extends ChangeNotifier {
         EffectCatalogRegistry.registerCustomEffect(
           customEntry.toEffectDefinition(family),
           generation: customEntry.generation,
+          groupByte: customEntry.groupByte > 0 ? customEntry.groupByte : null,
           notify: false,
         );
         customRegistered = true;

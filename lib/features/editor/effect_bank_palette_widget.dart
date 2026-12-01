@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/storage/custom_effect_repository.dart';
 import '../../models/device_family.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
 import '../theme/responsive_layout.dart';
@@ -107,7 +108,73 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
 
   bool _matchesCategory(EffectDefinition def, String category) {
     if (category == 'All') return true;
+    if (category.trim().toLowerCase() == 'custom') {
+      return def.origin == EffectOrigin.crossModel ||
+          def.origin == EffectOrigin.custom ||
+          def.category.trim().toLowerCase() == 'custom';
+    }
     return def.category.trim().toLowerCase() == category.trim().toLowerCase();
+  }
+
+  List<EffectDefinition> _resolveVisibleEffects() {
+    final connection = widget.controller.connectionController;
+    final family = connection.activeFamily;
+    final hasLiveFlst = connection.isConnected &&
+        family.isZoom6E &&
+        connection.installedEffectIds != null;
+    final installedIds = hasLiveFlst ? connection.installedEffectIds : null;
+    final installedFlstGroupBytes = hasLiveFlst
+        ? <String, int>{
+            for (final entry in connection.installedFlstEntries)
+              CustomEffectEntry.normalizeEffectId(entry.effectId).toLowerCase():
+                  entry.groupByte,
+          }
+        : null;
+
+    final rawEffects = EffectCatalogRegistry.getEffectsForFamily(family);
+    final visible = <EffectDefinition>[];
+    for (final def in rawEffects) {
+      final isNonStock = def.origin == EffectOrigin.crossModel ||
+          def.origin == EffectOrigin.custom;
+      if (isNonStock && installedIds != null) {
+        final normId = CustomEffectEntry.normalizeEffectId(def.effectId);
+        if (!installedIds.contains(normId)) {
+          continue;
+        }
+      }
+      if (isNonStock && installedFlstGroupBytes != null) {
+        final routedCat = EffectCatalogRegistry.resolvePaletteCategory(
+          family,
+          def,
+          installedFlstGroupBytes: installedFlstGroupBytes,
+        );
+        visible.add(
+          routedCat == def.category ? def : def.copyWith(category: routedCat),
+        );
+      } else {
+        visible.add(def);
+      }
+    }
+    return visible;
+  }
+
+  List<String> _buildDynamicCategories(List<EffectDefinition> visibleEffects) {
+    final categorySet = <String>{};
+    bool hasNonStock = false;
+    for (final def in visibleEffects) {
+      final cat = def.category.trim();
+      if (cat.isNotEmpty) {
+        categorySet.add(cat);
+      }
+      if (def.origin == EffectOrigin.crossModel ||
+          def.origin == EffectOrigin.custom) {
+        hasNonStock = true;
+      }
+    }
+    if (hasNonStock) {
+      categorySet.add('Custom');
+    }
+    return <String>['All', ...categorySet];
   }
 
   @override
@@ -121,15 +188,12 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
       builder: (context, _) {
         final family = widget.controller.connectionController.activeFamily;
         final customCount = EffectCatalogRegistry.customEffectCountForFamily(family);
-        final dynamicCategories = <String>[
-          'All',
-          ...EffectCatalogRegistry.getCategories(family),
-        ];
+        final allEffects = _resolveVisibleEffects();
+        final dynamicCategories = _buildDynamicCategories(allEffects);
         final effectiveSelectedCategory =
             dynamicCategories.contains(_selectedCategory)
                 ? _selectedCategory
                 : 'All';
-        final allEffects = EffectCatalogRegistry.getEffectsForFamily(family);
 
         final filtered = allEffects.where((def) {
           if (!_matchesCategory(def, effectiveSelectedCategory)) return false;

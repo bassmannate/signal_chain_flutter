@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../core/storage/custom_effect_repository.dart';
 import '../../models/device_family.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
 import '../theme/horizontal_mouse_scroll_view.dart';
@@ -63,12 +64,64 @@ class _EffectPickerDialogState extends State<EffectPickerDialog> {
     _searchController = TextEditingController();
     _reloadCatalog();
     EffectCatalogRegistry.catalogRevision.addListener(_handleCatalogChanged);
+    widget.editorController?.connectionController
+        .addListener(_handleCatalogChanged);
   }
 
   void _reloadCatalog() {
-    _allEffects = EffectCatalogRegistry.getEffectsForFamily(widget.deviceFamily);
-    final rawCategories = EffectCatalogRegistry.getCategories(widget.deviceFamily);
-    _categories = ['ALL', ...rawCategories];
+    final connection = widget.editorController?.connectionController;
+    final hasLiveFlst = connection != null &&
+        connection.isConnected &&
+        widget.deviceFamily.isZoom6E &&
+        connection.activeFamily == widget.deviceFamily &&
+        connection.installedEffectIds != null;
+    final installedIds = hasLiveFlst ? connection.installedEffectIds : null;
+    final installedFlstGroupBytes = hasLiveFlst
+        ? <String, int>{
+            for (final entry in connection.installedFlstEntries)
+              CustomEffectEntry.normalizeEffectId(entry.effectId).toLowerCase():
+                  entry.groupByte,
+          }
+        : null;
+
+    final rawEffects =
+        EffectCatalogRegistry.getEffectsForFamily(widget.deviceFamily);
+    final visible = <EffectDefinition>[];
+    final categorySet = <String>{};
+    bool hasNonStock = false;
+    for (final def in rawEffects) {
+      final isNonStock = def.origin == EffectOrigin.crossModel ||
+          def.origin == EffectOrigin.custom;
+      if (isNonStock && installedIds != null) {
+        final normId = CustomEffectEntry.normalizeEffectId(def.effectId);
+        if (!installedIds.contains(normId)) {
+          continue;
+        }
+      }
+      final resolvedDef = (isNonStock && installedFlstGroupBytes != null)
+          ? def.copyWith(
+              category: EffectCatalogRegistry.resolvePaletteCategory(
+                widget.deviceFamily,
+                def,
+                installedFlstGroupBytes: installedFlstGroupBytes,
+              ),
+            )
+          : def;
+      visible.add(resolvedDef);
+      final cat = resolvedDef.category.trim();
+      if (cat.isNotEmpty) {
+        categorySet.add(cat);
+      }
+      if (isNonStock) {
+        hasNonStock = true;
+      }
+    }
+    if (hasNonStock) {
+      categorySet.add('Custom');
+    }
+
+    _allEffects = visible;
+    _categories = ['ALL', ...categorySet];
     if (!_categories.contains(_selectedCategory)) {
       _selectedCategory = 'ALL';
     }
@@ -82,6 +135,8 @@ class _EffectPickerDialogState extends State<EffectPickerDialog> {
   @override
   void dispose() {
     EffectCatalogRegistry.catalogRevision.removeListener(_handleCatalogChanged);
+    widget.editorController?.connectionController
+        .removeListener(_handleCatalogChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -92,8 +147,15 @@ class _EffectPickerDialogState extends State<EffectPickerDialog> {
 
     return _allEffects.where((effect) {
       // Category filter
-      if (_selectedCategory != 'ALL' && effect.category.toLowerCase() != filterCategory) {
-        return false;
+      if (_selectedCategory != 'ALL') {
+        if (filterCategory == 'custom') {
+          final isCustomOrCross = effect.origin == EffectOrigin.crossModel ||
+              effect.origin == EffectOrigin.custom ||
+              effect.category.toLowerCase() == 'custom';
+          if (!isCustomOrCross) return false;
+        } else if (effect.category.toLowerCase() != filterCategory) {
+          return false;
+        }
       }
       // Query filter
       if (query.isNotEmpty) {

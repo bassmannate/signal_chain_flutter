@@ -570,6 +570,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
         EffectCatalogRegistry.registerCustomEffect(
           entry.toEffectDefinition(),
           generation: entry.generation,
+          groupByte: entry.groupByte > 0 ? entry.groupByte : null,
           notify: false,
         );
       }

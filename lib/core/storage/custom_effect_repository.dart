@@ -190,6 +190,7 @@ class CustomEffectEntry {
     return RegisteredCustomEffect(
       definition: toEffectDefinition(defaultFamily),
       generation: generation,
+      groupByte: groupByte > 0 ? groupByte : null,
     );
   }
 

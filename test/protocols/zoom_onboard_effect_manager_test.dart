@@ -1165,6 +1165,223 @@ void main() {
           },
         );
       });
+
+      group('Category-Only Native Remapping', () {
+        test(
+          'MS-60B+ installs SHMR_PLT.ZD2 (REVERB 0x09 -> 0x0B) with read-back verify, '
+          'registers group 0x0B in FLST_SEQ.ZT2 with unchanged Effect ID, and cleanly removes with companion .ZIC',
+          () async {
+            final flstWithReverb = buildSyntheticFlstSeq(
+              deviceName: 'MS-60B+',
+              groups: const [
+                (
+                  groupByte: 0x01,
+                  includeCloseMarker: true,
+                  entries: [
+                    (
+                      filename: 'COMP.ZD2',
+                      version: '1.00',
+                      effectId: 0x01000010,
+                      installed: true,
+                    ),
+                  ],
+                ),
+                (
+                  groupByte: 0x09,
+                  includeCloseMarker: true,
+                  entries: [
+                    (
+                      filename: 'BPM.ZD2',
+                      version: '1.00',
+                      effectId: 0x09000FF0,
+                      installed: true,
+                    ),
+                  ],
+                ),
+                (
+                  groupByte: 0x0B,
+                  includeCloseMarker: true,
+                  entries: [
+                    (
+                      filename: 'HALL.ZD2',
+                      version: '1.00',
+                      effectId: 0x0B000010,
+                      installed: true,
+                    ),
+                  ],
+                ),
+              ],
+            );
+
+            final h = await createHarness(
+              initialFiles: {
+                'FLST_SEQ.ZT2': flstWithReverb,
+                'COMP.ZD2': _buildValidZd2(
+                  effectId: 0x01000010,
+                  groupByte: 0x01,
+                  name: 'COMP',
+                  groupName: 'DYNAMICS',
+                ),
+                'HALL.ZD2': _buildValidZd2(
+                  effectId: 0x0B000010,
+                  groupByte: 0x0B,
+                  name: 'HALL',
+                  groupName: 'REVERB',
+                ),
+              },
+            );
+
+            const shmrId = 0x090001A0;
+            final originalShmrZd2 = _buildValidZd2(
+              effectId: shmrId,
+              groupByte: 0x09,
+              name: 'ShimmerPlt',
+              groupName: 'REVERB',
+              version: '1.10',
+            );
+            final originalSnapshot = Uint8List.fromList(originalShmrZd2);
+            final shmrZic = Uint8List.fromList(
+              List<int>.generate(192, (i) => (i * 5 + 3) & 0xFF),
+            );
+
+            final installResult = await h.manager.installEffect(
+              filename: 'SHMR_PLT.ZD2',
+              zd2Bytes: originalShmrZd2,
+              zicBytes: shmrZic,
+              activeFamily: DeviceFamily.zoomMs60bPlus,
+              remapCategoryToDevice: true,
+            );
+
+            expect(installResult.wasCategoryRemapped, isTrue);
+            expect(installResult.originalGroupByte, equals(0x09));
+            expect(installResult.targetGroupByte, equals(0x0B));
+            expect(installResult.targetCategoryName, equals('REVERB'));
+            expect(installResult.parsedEffect.intEffectId, equals(shmrId));
+            expect(installResult.parsedEffect.groupByte, equals(0x0B));
+            expect(installResult.zicFilename, equals('SHMR_PLT.ZIC'));
+            expect(
+              h.device.uploadedFiles,
+              equals(['SHMR_PLT.ZIC', 'SHMR_PLT.ZD2', 'FLST_SEQ.ZT2']),
+            );
+
+            // Uploaded .ZIC is byte-for-byte unchanged
+            expect(h.device.readFile('SHMR_PLT.ZIC'), equals(shmrZic));
+
+            // Uploaded .ZD2 has 0x5F == 0x0B, valid CRC32, and untouched 32-bit Effect ID
+            final uploadedZd2 = h.device.readFile('SHMR_PLT.ZD2')!;
+            expect(uploadedZd2[0x5F], equals(0x0B));
+            expect(
+              ByteData.sublistView(uploadedZd2).getUint32(0x60, Endian.little),
+              equals(shmrId),
+            );
+            final parsedUploaded = Zd2Parser.parse(
+              uploadedZd2,
+              sourceFilename: 'SHMR_PLT.ZD2',
+            );
+            expect(parsedUploaded.checksumValid, isTrue);
+            expect(parsedUploaded.groupByte, equals(0x0B));
+            expect(parsedUploaded.intEffectId, equals(shmrId));
+
+            // Original caller buffer remains 100% unmodified
+            expect(originalShmrZd2, equals(originalSnapshot));
+            expect(originalShmrZd2[0x5F], equals(0x09));
+
+            // FLST_SEQ.ZT2 registers SHMR_PLT.ZD2 under group 0x0B with unchanged Effect ID
+            final flstEntry = installResult.flstParseResult.installedEntries
+                .singleWhere((e) => e.filename == 'SHMR_PLT.ZD2');
+            expect(flstEntry.groupByte, equals(0x0B));
+            expect(flstEntry.intEffectId, equals(shmrId));
+            expect(flstEntry.effectId, equals('0x090001A0'));
+
+            // Clean remove backs up and deletes both SHMR_PLT.ZD2 and SHMR_PLT.ZIC
+            final removeResult = await h.manager.removeEffect(
+              intEffectId: shmrId,
+              activeFamily: DeviceFamily.zoomMs60bPlus,
+            );
+            expect(removeResult.removedEntry.filename, equals('SHMR_PLT.ZD2'));
+            expect(removeResult.removedEntry.groupByte, equals(0x0B));
+            expect(removeResult.removedZicFilename, equals('SHMR_PLT.ZIC'));
+            expect(h.device.hasFile('SHMR_PLT.ZD2'), isFalse);
+            expect(h.device.hasFile('SHMR_PLT.ZIC'), isFalse);
+            expect(
+              removeResult.flstParseResult.installedEntries
+                  .any((e) => e.intEffectId == shmrId),
+              isFalse,
+            );
+          },
+        );
+
+        test(
+          'keeps Effect ID collision checks intact without remapping colliding 32-bit Effect IDs (BITCRUSH vs HPS)',
+          () async {
+            const collidingId = 0x07000050;
+            final flstWithHps = buildSyntheticFlstSeq(
+              deviceName: 'MS-60B+',
+              groups: const [
+                (
+                  groupByte: 0x07,
+                  includeCloseMarker: true,
+                  entries: [
+                    (
+                      filename: 'HPS.ZD2',
+                      version: '1.00',
+                      effectId: collidingId,
+                      installed: true,
+                    ),
+                  ],
+                ),
+                (
+                  groupByte: 0x09,
+                  includeCloseMarker: true,
+                  entries: [],
+                ),
+              ],
+            );
+
+            final h = await createHarness(
+              initialFiles: {
+                'FLST_SEQ.ZT2': flstWithHps,
+                'HPS.ZD2': _buildValidZd2(
+                  effectId: collidingId,
+                  groupByte: 0x07,
+                  name: 'HPS',
+                  groupName: 'PITCH',
+                ),
+              },
+            );
+
+            // BITCRUSH.ZD2 has groupName SFX (remaps 0x07 -> 0x09 on MS-60B+)
+            // but collides on 32-bit Effect ID 0x07000050 with stock HPS.ZD2!
+            final bitcrushZd2 = _buildValidZd2(
+              effectId: collidingId,
+              groupByte: 0x07,
+              name: 'BitCrush',
+              groupName: 'SFX',
+            );
+
+            await expectLater(
+              h.manager.installEffect(
+                filename: 'BITCRUSH.ZD2',
+                zd2Bytes: bitcrushZd2,
+                activeFamily: DeviceFamily.zoomMs60bPlus,
+                remapCategoryToDevice: true,
+                allowOverwrite: true,
+              ),
+              throwsA(
+                isA<ZoomEffectSafetyException>().having(
+                  (e) => e.code,
+                  'code',
+                  ZoomEffectSafetyErrorCode.collision,
+                ),
+              ),
+            );
+            expect(
+              h.transport.sentMessages.where(_isWriteOrDeleteSysEx),
+              isEmpty,
+            );
+          },
+        );
+      });
     });
   }
 }

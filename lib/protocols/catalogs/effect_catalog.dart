@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../../core/zd2/zd2_category_remapper.dart';
 import '../../models/device_family.dart';
 import '../../models/parameter_descriptor.dart';
 import '../../data/zoom_four_catalog.dart';
@@ -32,9 +33,14 @@ class RegisteredCustomEffect {
   final EffectDefinition definition;
   final DeviceGeneration? generation;
 
+  /// Optional parsed `.ZD2` header `0x5F` hardware group byte (used as
+  /// Priority 2 category fallback when no live `FLST_SEQ.ZT2` entry is present).
+  final int? groupByte;
+
   const RegisteredCustomEffect({
     required this.definition,
     this.generation,
+    this.groupByte,
   });
 
   /// Returns true if this custom effect is compatible with [family].
@@ -163,6 +169,7 @@ class EffectCatalogRegistry {
   static final Map<DeviceFamily, Map<String, EffectDefinition>> _catalogs = {};
   static final List<RegisteredCustomEffect> _customEffects = [];
   static final Map<DeviceFamily, Set<String>> _installedCrossModelIds = {};
+  static final Map<DeviceFamily, Map<String, int>> _installedFlstGroupBytes = {};
   static bool _initialized = false;
 
   /// Monotonically increasing revision counter notified whenever custom effects
@@ -304,6 +311,7 @@ class EffectCatalogRegistry {
   static void registerCustomEffect(
     EffectDefinition definition, {
     DeviceGeneration? generation,
+    int? groupByte,
     bool notify = true,
   }) {
     ensureInitialized();
@@ -313,6 +321,8 @@ class EffectCatalogRegistry {
         : definition.effectId.trim();
     final normalizedGen =
         generation == DeviceGeneration.unknown ? null : generation;
+    final normalizedGroupByte =
+        (groupByte != null && groupByte > 0) ? (groupByte & 0xFF) : null;
 
     final customDef = definition.copyWith(
       effectId: normalizedId,
@@ -324,6 +334,7 @@ class EffectCatalogRegistry {
     final record = RegisteredCustomEffect(
       definition: customDef,
       generation: normalizedGen,
+      groupByte: normalizedGroupByte,
     );
 
     final existingIdx = _customEffects.indexWhere((e) =>
@@ -351,6 +362,7 @@ class EffectCatalogRegistry {
       registerCustomEffect(
         record.definition,
         generation: record.generation,
+        groupByte: record.groupByte,
         notify: false,
       );
     }
@@ -398,7 +410,9 @@ class EffectCatalogRegistry {
     return List.unmodifiable(_customEffects);
   }
 
-  /// Returns compatible registered custom `.ZD2` [EffectDefinition]s for [family].
+  /// Returns compatible registered custom `.ZD2` [EffectDefinition]s for [family],
+  /// with each entry's [EffectDefinition.category] routed through
+  /// [resolvePaletteCategory].
   static List<EffectDefinition> getCustomEffectsForFamily(DeviceFamily family) {
     ensureInitialized();
     if (!family.isZoom6E || _customEffects.isEmpty) return const [];
@@ -409,7 +423,10 @@ class EffectCatalogRegistry {
       if (record.generation == family.generation) {
         final key = _canonicalHexLower(record.definition.effectId) ??
             record.definition.effectId.toLowerCase();
-        byId[key] = record.definition.copyWith(deviceFamily: family);
+        final resolved = record.definition.copyWith(deviceFamily: family);
+        byId[key] = resolved.copyWith(
+          category: resolvePaletteCategory(family, resolved),
+        );
       }
     }
     for (final record in _customEffects) {
@@ -417,10 +434,12 @@ class EffectCatalogRegistry {
           record.generation == DeviceGeneration.unknown) {
         final key = _canonicalHexLower(record.definition.effectId) ??
             record.definition.effectId.toLowerCase();
-        byId.putIfAbsent(
-          key,
-          () => record.definition.copyWith(deviceFamily: family),
-        );
+        byId.putIfAbsent(key, () {
+          final resolved = record.definition.copyWith(deviceFamily: family);
+          return resolved.copyWith(
+            category: resolvePaletteCategory(family, resolved),
+          );
+        });
       }
     }
     return byId.values.toList(growable: false);
@@ -429,6 +448,172 @@ class EffectCatalogRegistry {
   /// Count of compatible registered custom `.ZD2` effects for [family].
   static int customEffectCountForFamily(DeviceFamily family) =>
       getCustomEffectsForFamily(family).length;
+
+  /// Returns the registered `.ZD2` header `0x5F` group byte for [effectId] on
+  /// [family], or `null` if none was recorded.
+  static int? getRegisteredCustomGroupByte(
+    DeviceFamily family,
+    String effectId,
+  ) {
+    if (!family.isZoom6E || _customEffects.isEmpty) return null;
+    final targetCanonical = _canonicalHexLower(effectId);
+    final targetLower = effectId.trim().toLowerCase();
+
+    bool matchesId(RegisteredCustomEffect entry) {
+      final entryCanonical = _canonicalHexLower(entry.definition.effectId);
+      if (targetCanonical != null && entryCanonical != null) {
+        return entryCanonical == targetCanonical;
+      }
+      return entry.definition.effectId.trim().toLowerCase() == targetLower;
+    }
+
+    for (final entry in _customEffects) {
+      if (entry.generation == family.generation &&
+          matchesId(entry) &&
+          entry.groupByte != null &&
+          entry.groupByte! > 0) {
+        return entry.groupByte;
+      }
+    }
+    for (final entry in _customEffects) {
+      if ((entry.generation == null ||
+              entry.generation == DeviceGeneration.unknown) &&
+          matchesId(entry) &&
+          entry.groupByte != null &&
+          entry.groupByte! > 0) {
+        return entry.groupByte;
+      }
+    }
+    for (final entry in _customEffects) {
+      if (matchesId(entry) && entry.groupByte != null && entry.groupByte! > 0) {
+        return entry.groupByte;
+      }
+    }
+    return null;
+  }
+
+  /// Stores the live `FLST_SEQ.ZT2` hardware group byte for each installed
+  /// effect on [family] so palette routing mirrors the physical pedal's
+  /// actual category placement.
+  static void setInstalledFlstGroupBytes(
+    DeviceFamily family,
+    Map<String, int> groupBytesById, {
+    bool notify = true,
+  }) {
+    ensureInitialized();
+    final nextMap = <String, int>{};
+    groupBytesById.forEach((rawId, groupByte) {
+      final normalizedGroup = groupByte & 0xFF;
+      if (normalizedGroup <= 0) return;
+      final key = _canonicalHexLower(rawId) ?? rawId.trim().toLowerCase();
+      if (key.isNotEmpty) {
+        nextMap[key] = normalizedGroup;
+      }
+    });
+
+    final existing = _installedFlstGroupBytes[family];
+    final changed = existing == null
+        ? nextMap.isNotEmpty
+        : !mapEquals(existing, nextMap);
+
+    if (nextMap.isEmpty) {
+      _installedFlstGroupBytes.remove(family);
+    } else {
+      _installedFlstGroupBytes[family] = nextMap;
+    }
+
+    if (notify && changed) {
+      _notifyCatalogChanged();
+    }
+  }
+
+  /// Clears live `FLST_SEQ.ZT2` group-byte mappings for [family] (or all
+  /// families when omitted).
+  static void clearInstalledFlstGroupBytes([
+    DeviceFamily? family,
+    bool notify = true,
+  ]) {
+    bool removed = false;
+    if (family == null) {
+      removed = _installedFlstGroupBytes.isNotEmpty;
+      _installedFlstGroupBytes.clear();
+    } else {
+      removed = _installedFlstGroupBytes.remove(family) != null;
+    }
+    if (notify && removed) {
+      _notifyCatalogChanged();
+    }
+  }
+
+  /// Returns the live installed `FLST_SEQ.ZT2` group byte for [effectId] on
+  /// [family], or `null` if unknown/not scanned.
+  static int? getInstalledFlstGroupByte(DeviceFamily family, String effectId) {
+    final map = _installedFlstGroupBytes[family];
+    if (map == null || map.isEmpty) return null;
+    final key = _canonicalHexLower(effectId) ?? effectId.trim().toLowerCase();
+    return map[key];
+  }
+
+  /// Resolves the Effect Palette category tab for [effect] on [family].
+  ///
+  /// - Stock effects retain their built-in [EffectDefinition.category].
+  /// - Non-stock (cross-model and custom `.ZD2`) effects determine their group
+  ///   byte in strict priority order:
+  ///   1. Actual installed `FLST_SEQ.ZT2` group byte
+  ///   2. Parsed `.ZD2` header `0x5F` group byte
+  ///   3. Top byte of the 32-bit Effect ID `(intEffectId >> 24) & 0xFF`
+  /// - That group byte is mapped through [Zd2CategoryRemapper.paletteCategoryForGroupByte]
+  ///   for [family]; if it does not match any stock category on [family],
+  ///   falls back to `'Custom'`.
+  static String resolvePaletteCategory(
+    DeviceFamily family,
+    EffectDefinition effect, {
+    Map<String, int>? installedFlstGroupBytes,
+  }) {
+    if (effect.origin == EffectOrigin.stock) {
+      return effect.category;
+    }
+
+    final canonKey =
+        _canonicalHexLower(effect.effectId) ?? effect.effectId.trim().toLowerCase();
+
+    // Priority 1: Live installed FLST_SEQ.ZT2 group byte
+    int? effectiveGroupByte;
+    if (installedFlstGroupBytes != null) {
+      final rawMatch = installedFlstGroupBytes[canonKey] ??
+          installedFlstGroupBytes[effect.effectId.trim()] ??
+          installedFlstGroupBytes[effect.effectId.trim().toUpperCase()];
+      if (rawMatch != null && (rawMatch & 0xFF) > 0) {
+        effectiveGroupByte = rawMatch & 0xFF;
+      }
+    }
+    effectiveGroupByte ??= getInstalledFlstGroupByte(family, effect.effectId);
+
+    // Priority 2: Parsed .ZD2 header 0x5F group byte
+    if (effectiveGroupByte == null || effectiveGroupByte <= 0) {
+      effectiveGroupByte =
+          getRegisteredCustomGroupByte(family, effect.effectId);
+    }
+
+    // Priority 3: Top byte of 32-bit Effect ID ((effectId >> 24) & 0xFF)
+    if (effectiveGroupByte == null || effectiveGroupByte <= 0) {
+      final topByte = (effect.intEffectId >> 24) & 0xFF;
+      if (topByte > 0) {
+        effectiveGroupByte = topByte;
+      }
+    }
+
+    if (effectiveGroupByte != null && effectiveGroupByte > 0) {
+      final mapped = Zd2CategoryRemapper.paletteCategoryForGroupByte(
+        family,
+        effectiveGroupByte,
+      );
+      if (mapped != null && mapped.isNotEmpty) {
+        return mapped;
+      }
+    }
+    return 'Custom';
+  }
 
   static EffectDefinition? _lookupCustomEffect(
     DeviceFamily family,
@@ -563,7 +748,8 @@ class EffectCatalogRegistry {
   }
 
   /// Returns runtime-discovered installed cross-model [EffectDefinition]s
-  /// currently active for [family].
+  /// currently active for [family], with each entry's [EffectDefinition.category]
+  /// routed through [resolvePaletteCategory].
   static List<EffectDefinition> getInstalledCrossModelEffectsForFamily(
     DeviceFamily family,
   ) {
@@ -574,7 +760,9 @@ class EffectCatalogRegistry {
     for (final id in ids) {
       final def = lookupCrossModelSibling(family, id);
       if (def != null) {
-        results.add(def);
+        results.add(
+          def.copyWith(category: resolvePaletteCategory(family, def)),
+        );
       }
     }
     return results;
@@ -700,17 +888,25 @@ class EffectCatalogRegistry {
   }
 
   /// Returns all unique non-empty category names registered for a [family]
-  /// in catalog/first-seen order (including `'Custom'` only when compatible
-  /// custom effects exist).
+  /// in catalog/first-seen order (including `'Custom'` whenever compatible
+  /// non-stock cross-model or custom effects exist).
   static List<String> getCategories(DeviceFamily family) {
     ensureInitialized();
     final effects = getEffectsForFamily(family);
     final categories = <String>{};
+    bool hasNonStock = false;
     for (final e in effects) {
       final cat = e.category.trim();
       if (cat.isNotEmpty) {
         categories.add(cat);
       }
+      if (e.origin == EffectOrigin.crossModel ||
+          e.origin == EffectOrigin.custom) {
+        hasNonStock = true;
+      }
+    }
+    if (hasNonStock) {
+      categories.add('Custom');
     }
     return categories.toList(growable: false);
   }
@@ -721,6 +917,7 @@ class EffectCatalogRegistry {
     _catalogs.clear();
     _customEffects.clear();
     _installedCrossModelIds.clear();
+    _installedFlstGroupBytes.clear();
     _initialized = false;
     _notifyCatalogChanged();
   }

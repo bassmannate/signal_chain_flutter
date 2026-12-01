@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show immutable, listEquals;
 import '../core/diagnostics/app_diagnostics_log.dart';
 import '../core/storage/flst_backup_repository.dart';
 import '../core/zd2/flst_seq_parser.dart';
+import '../core/zd2/zd2_category_remapper.dart';
 import '../core/zd2/zd2_parser.dart';
 import '../models/device_family.dart';
 import 'zoom_file_transfer_service.dart';
@@ -98,6 +99,10 @@ class ZoomEffectInstallResult {
   final String filename;
   final String? zicFilename;
   final bool wasOverwrite;
+  final bool wasCategoryRemapped;
+  final int? originalGroupByte;
+  final int? targetGroupByte;
+  final String? targetCategoryName;
   final FlstBackupEntry flstBackup;
   final Zd2BackupEntry? previousZd2Backup;
   final ZicBackupEntry? previousZicBackup;
@@ -109,6 +114,10 @@ class ZoomEffectInstallResult {
     required this.filename,
     this.zicFilename,
     required this.wasOverwrite,
+    this.wasCategoryRemapped = false,
+    this.originalGroupByte,
+    this.targetGroupByte,
+    this.targetCategoryName,
     required this.flstBackup,
     this.previousZd2Backup,
     this.previousZicBackup,
@@ -208,12 +217,20 @@ class ZoomOnboardEffectManager {
   /// Transactionally installs (or overwrites, when [allowOverwrite] is `true`)
   /// a `.ZD2` effect binary (and optional companion `.ZIC` icon) onto the
   /// connected Zoom pedal.
+  ///
+  /// When [remapCategoryToDevice] is `true`, cross-model `.ZD2` effects whose
+  /// `groupName` maps to a different native hardware category group byte on
+  /// [activeFamily] are patched **in memory only** (updating byte `0x5F` and
+  /// recalculating header CRC32 at `0x08`, leaving the 32-bit Effect ID at
+  /// `0x60` and all DSP/parameter chunks untouched). The caller's [zd2Bytes]
+  /// buffer is never mutated.
   Future<ZoomEffectInstallResult> installEffect({
     required String filename,
     required Uint8List zd2Bytes,
     required DeviceFamily activeFamily,
     Uint8List? zicBytes,
     bool allowOverwrite = false,
+    bool remapCategoryToDevice = true,
     void Function(ZoomEffectOperationProgress)? onProgress,
     void Function(bool suppressed)? onSuppressLiveDispatch,
     bool Function()? isCancelled,
@@ -249,9 +266,10 @@ class ZoomOnboardEffectManager {
         ? Zd2Parser.deriveCompanionZicFilename(normalizedFilename)
         : null;
 
-    final ParsedZd2Effect parsed;
+    final ParsedZd2Effect originalParsed;
     try {
-      parsed = Zd2Parser.parse(zd2Bytes, sourceFilename: normalizedFilename);
+      originalParsed =
+          Zd2Parser.parse(zd2Bytes, sourceFilename: normalizedFilename);
     } on Zd2ParseException catch (e) {
       throw ZoomEffectSafetyException(
         code: ZoomEffectSafetyErrorCode.invalidZd2,
@@ -260,7 +278,7 @@ class ZoomOnboardEffectManager {
       );
     }
 
-    if ((parsed.intEffectId & 0xFFFFFFFF) == 0) {
+    if ((originalParsed.intEffectId & 0xFFFFFFFF) == 0) {
       throw const ZoomEffectSafetyException(
         code: ZoomEffectSafetyErrorCode.invalidZd2,
         message: 'Invalid .ZD2 file: effect ID 0x00000000 is reserved.',
@@ -268,9 +286,46 @@ class ZoomOnboardEffectManager {
     }
 
     _validateStrictGenerationCompatibility(
-      parsed: parsed,
+      parsed: originalParsed,
       activeFamily: activeFamily,
     );
+
+    Uint8List uploadZd2Bytes = zd2Bytes;
+    ParsedZd2Effect parsed = originalParsed;
+    bool wasCategoryRemapped = false;
+    int? originalGroupByte;
+    int? targetGroupByte;
+    String? targetCategoryName;
+
+    if (remapCategoryToDevice) {
+      try {
+        final remap = Zd2CategoryRemapper.remapCategoryForDevice(
+          zd2Bytes,
+          targetFamily: activeFamily,
+          sourceFilename: normalizedFilename,
+        );
+        if (remap.wasRemapped) {
+          uploadZd2Bytes = remap.bytes;
+          parsed = remap.parsedEffect;
+          wasCategoryRemapped = true;
+          originalGroupByte = remap.originalGroupByte;
+          targetGroupByte = remap.targetGroupByte;
+          targetCategoryName = remap.targetCategory?.hardwareName;
+          _logInfo(
+            'Category-remapped "$normalizedFilename" (${parsed.effectId}, ID unchanged) '
+            'group ${ZoomDeviceCategory.formatGroupByte(remap.originalGroupByte)} -> '
+            '${ZoomDeviceCategory.formatGroupByte(remap.targetGroupByte)} '
+            '(${targetCategoryName ?? parsed.groupName}) for ${activeFamily.displayName}.',
+          );
+        }
+      } on Zd2ParseException catch (e) {
+        throw ZoomEffectSafetyException(
+          code: ZoomEffectSafetyErrorCode.invalidZd2,
+          message: e.message,
+          cause: e,
+        );
+      }
+    }
 
     if (!parsed.checksumValid && parsed.checksumWarning != null) {
       _logWarn(
@@ -409,7 +464,8 @@ class ZoomOnboardEffectManager {
           }
         }
 
-        final incomingBytes = zd2Bytes.length + (effectiveZicBytes?.length ?? 0);
+        final incomingBytes =
+            uploadZd2Bytes.length + (effectiveZicBytes?.length ?? 0);
         final replacedBytes =
             (existingZd2Bytes?.length ?? 0) + (existingZicBytes?.length ?? 0);
         if (!ZoomFlashSafetyPolicy.hasSufficientFreeSpace(
@@ -500,7 +556,8 @@ class ZoomOnboardEffectManager {
           final entryPresent = verifiedDoc.installedEntries.any(
             (e) =>
                 (e.intEffectId & 0xFFFFFFFF) == targetId &&
-                e.filename.trim().toUpperCase() == normalizedFilename,
+                e.filename.trim().toUpperCase() == normalizedFilename &&
+                e.groupByte == parsed.groupByte,
           );
           if (!entryPresent) {
             throw const ZoomEffectSafetyException(
@@ -577,7 +634,7 @@ class ZoomOnboardEffectManager {
         try {
           await session.uploadFile(
             normalizedFilename,
-            zd2Bytes,
+            uploadZd2Bytes,
             deleteExistingFirst: true,
             verifyReadBack: true,
             onProgress: (sent, total) {
@@ -680,6 +737,10 @@ class ZoomOnboardEffectManager {
           filename: normalizedFilename,
           zicFilename: normalizedZicFilename,
           wasOverwrite: wasOverwrite,
+          wasCategoryRemapped: wasCategoryRemapped,
+          originalGroupByte: originalGroupByte,
+          targetGroupByte: targetGroupByte,
+          targetCategoryName: targetCategoryName,
           flstBackup: flstBackup,
           previousZd2Backup: previousZd2Backup,
           previousZicBackup: previousZicBackup,

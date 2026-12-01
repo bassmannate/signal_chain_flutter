@@ -36,6 +36,9 @@ Uint8List _makeZd2Bytes({
   int targetMask = 0x00000080,
   String version = '1.00',
   String description = 'Custom effect description',
+  int groupByte = 0x04,
+  String groupName = '',
+  bool include16ByteTrailer = false,
 }) {
   final header = Uint8List(0x80);
   final bd = ByteData.sublistView(header);
@@ -44,10 +47,14 @@ Uint8List _makeZd2Bytes({
   bd.setUint32(0x0C, targetMask, Endian.little);
   final ver = ascii.encode(version);
   header.setRange(0x59, 0x59 + ver.length.clamp(0, 4), ver);
-  header[0x5F] = 0x04;
+  header[0x5F] = groupByte & 0xFF;
   bd.setUint32(0x60, effectId, Endian.little);
   final nameBytes = ascii.encode(name);
   header.setRange(0x64, 0x64 + nameBytes.length.clamp(0, 10), nameBytes);
+  if (groupName.isNotEmpty) {
+    final grpBytes = ascii.encode(groupName);
+    header.setRange(0x6F, 0x6F + grpBytes.length.clamp(0, 10), grpBytes);
+  }
 
   final txePayload = Uint8List.fromList(utf8.encode(description));
   final prmePayload = Uint8List.fromList(utf8.encode(json.encode({
@@ -69,7 +76,16 @@ Uint8List _makeZd2Bytes({
     b.add(h);
     b.add(sec.payload);
   }
-  return b.toBytes();
+  if (include16ByteTrailer) {
+    b.add(Uint8List.fromList(List<int>.generate(16, (i) => 0xA0 + i)));
+  }
+  final out = b.toBytes();
+  final crc = Zd2Parser.calculatePayloadChecksum(
+    out,
+    exclude16ByteTrailer: include16ByteTrailer,
+  );
+  ByteData.sublistView(out).setUint32(0x08, crc, Endian.little);
+  return out;
 }
 
 void main() {
@@ -1641,6 +1657,521 @@ void main() {
       },
     );
   });
+
+  group('Category Remapping Install Dialog & Pedal-Matched Palette Sync', () {
+    Future<({
+      MockMidiTransport transport,
+      DeviceConnectionController connection,
+      PatchEditorController editor,
+      InMemoryCustomEffectRepository customRepo,
+      InMemoryFlstBackupRepository backupRepo,
+      MockZoomFlashDevice flashDevice,
+    })> createConnectedMs60bPlusHarness({
+      required Uint8List initialFlst,
+      Map<String, Uint8List>? extraFiles,
+    }) async {
+      const port = MidiPortDescriptor(
+        id: 'ms60bp_remap_test',
+        name: 'ZOOM MS-60B+',
+        manufacturer: 'Zoom Corporation',
+        isInput: true,
+        isOutput: true,
+      );
+      final transport = MockMidiTransport(initialPorts: [port]);
+      final backupRepo = InMemoryFlstBackupRepository();
+      final customRepo = InMemoryCustomEffectRepository();
+      final files = <String, Uint8List>{
+        'FLST_SEQ.ZT2': initialFlst,
+        'COMP.ZD2': _makeZd2Bytes(
+          effectId: 0x01000010,
+          name: 'DYN Comp',
+          groupByte: 0x01,
+          groupName: 'DYNAMICS',
+          include16ByteTrailer: true,
+        ),
+        'HALL.ZD2': _makeZd2Bytes(
+          effectId: 0x0B000010,
+          name: 'Hall',
+          groupByte: 0x0B,
+          groupName: 'REVERB',
+          include16ByteTrailer: true,
+        ),
+        ...?extraFiles,
+      };
+      final flashDevice = MockZoomFlashDevice(
+        initialFiles: files,
+        transport: transport,
+      );
+      final transferService = ZoomFileTransferService(
+        transport: transport,
+        packetTimeout: const Duration(milliseconds: 500),
+        pcModeAckTimeout: const Duration(milliseconds: 50),
+        closeAckTimeout: const Duration(milliseconds: 50),
+      );
+      final manager = ZoomOnboardEffectManager(
+        fileTransferService: transferService,
+        backupRepository: backupRepo,
+      );
+      final connection = DeviceConnectionController(
+        transport: transport,
+        defaultFamily: DeviceFamily.zoomMs60bPlus,
+        enableHotPlugPolling: false,
+        customEffectRepository: customRepo,
+        flstBackupRepository: backupRepo,
+        onboardEffectManager: manager,
+        isTest: true,
+      );
+      final editor = PatchEditorController(
+        transport: transport,
+        connectionController: connection,
+        initialPatch: const Patch(
+          id: 'palette_sync_patch',
+          name: 'Sync Test',
+          deviceFamily: DeviceFamily.zoomMs60bPlus,
+          slots: [
+            EffectSlot(
+              slotIndex: 0,
+              effectId: '0x01000010',
+              effectName: 'DYN Comp',
+              isEnabled: true,
+            ),
+          ],
+        ),
+      );
+      editor.setCustomEffectRepository(customRepo);
+
+      await connection.connect(
+        port,
+        explicitFamily: DeviceFamily.zoomMs60bPlus,
+        autoSyncBank: false,
+        fetchCurrentPatch: false,
+        autoDiscoverEffects: true,
+      );
+
+      return (
+        transport: transport,
+        connection: connection,
+        editor: editor,
+        customRepo: customRepo,
+        backupRepo: backupRepo,
+        flashDevice: flashDevice,
+      );
+    }
+
+    testWidgets(
+      'Install dialog shows default-ON native category toggle for cross-model SHMR_PLT.ZD2, '
+      'uploads remapped group 0x0B with unchanged Effect ID, and keeps local library binary untouched',
+      (tester) async {
+        final baseFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'COMP.ZD2',
+                  version: '1.00',
+                  effectId: 0x01000010,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x09,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BPM.ZD2',
+                  version: '1.00',
+                  effectId: 0x09000FF0,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x0B,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'HALL.ZD2',
+                  version: '1.00',
+                  effectId: 0x0B000010,
+                  installed: true,
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final h = await createConnectedMs60bPlusHarness(initialFlst: baseFlst);
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        const shmrId = 0x090001A0;
+        final shmrZd2 = _makeZd2Bytes(
+          effectId: shmrId,
+          name: 'ShimmerPlt',
+          groupByte: 0x09,
+          groupName: 'REVERB',
+          version: '1.10',
+          include16ByteTrailer: true,
+        );
+        final originalSnapshot = Uint8List.fromList(shmrZd2);
+        final shmrZic = Uint8List.fromList([0x5A, 0x49, 0x43, 0x10, 0x20, 0x30]);
+
+        // Pre-populate Local Library with SHMR_PLT.ZD2 + companion SHMR_PLT.ZIC
+        final parsed = Zd2Parser.parse(shmrZd2, sourceFilename: 'SHMR_PLT.ZD2');
+        final entry = CustomEffectEntry.fromParsedZd2(
+          parsed,
+          zicFilename: 'SHMR_PLT.ZIC',
+        );
+        await h.customRepo.upsert(entry, rawBytes: shmrZd2, zicBytes: shmrZic);
+        EffectCatalogRegistry.registerCustomEffect(
+          entry.toEffectDefinition(),
+          generation: entry.generation,
+          groupByte: entry.groupByte,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 900,
+                height: 760,
+                child: CustomEffectsDialog(
+                  editorController: h.editor,
+                  repository: h.customRepo,
+                  backupRepository: h.backupRepo,
+                  initialTabIndex: 1, // Local Library tab
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger Install to Pedal on SHMR_PLT.ZD2
+        final installBtn = find.byKey(
+          const Key('install_local_effect_0x090001A0'),
+        );
+        expect(installBtn, findsOneWidget);
+        await tester.ensureVisible(installBtn);
+        await tester.tap(installBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('install_confirm_dialog')), findsOneWidget);
+        final toggleFinder = find.byKey(
+          const Key('install_remap_category_toggle'),
+        );
+        expect(toggleFinder, findsOneWidget);
+        expect(tester.widget<SwitchListTile>(toggleFinder).value, isTrue);
+        expect(
+          find.text('Place in native category on pedal (REVERB)'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('REVERB (0x0B, remapped from 0x09)'),
+          findsOneWidget,
+        );
+        expect(find.text('0x090001A0 (unchanged)'), findsOneWidget);
+
+        // Toggling OFF reverts preview to original 0x09; toggling back ON restores 0x0B
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(toggleFinder).value, isFalse);
+        expect(find.text('REVERB (0x09, original)'), findsOneWidget);
+
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(toggleFinder).value, isTrue);
+        expect(
+          find.text('REVERB (0x0B, remapped from 0x09)'),
+          findsOneWidget,
+        );
+
+        // Confirm install
+        await tester.tap(
+          find.byKey(const Key('confirm_install_to_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        // Uploaded bytes on pedal have group 0x0B, valid CRC32, unchanged Effect ID
+        final uploadedZd2 = h.flashDevice.readFile('SHMR_PLT.ZD2')!;
+        expect(uploadedZd2[0x5F], equals(0x0B));
+        expect(
+          ByteData.sublistView(uploadedZd2).getUint32(0x60, Endian.little),
+          equals(shmrId),
+        );
+        expect(Zd2Parser.parse(uploadedZd2).checksumValid, isTrue);
+        expect(h.flashDevice.readFile('SHMR_PLT.ZIC'), equals(shmrZic));
+
+        // Registered in FLST_SEQ.ZT2 under group 0x0B
+        final flstEntry = h.connection.installedFlstEntries
+            .singleWhere((e) => e.effectId == '0x090001A0');
+        expect(flstEntry.groupByte, equals(0x0B));
+
+        // Local library cached .ZD2 remains 100% unmodified
+        final localBytes = await h.customRepo.loadBinary(
+          '0x090001A0',
+          generationTag: DeviceGeneration.zoomMsPlus.name,
+        );
+        expect(localBytes, equals(originalSnapshot));
+        expect(localBytes![0x5F], equals(0x09));
+      },
+    );
+
+    testWidgets(
+      'Effect Palette routes non-stock effects by installed FLST_SEQ group byte (0x0B -> Reverb despite 0x09 ID top byte), '
+      'lists all installed non-stock effects in Custom tab, inserts identical slots from both, and refreshes live on install/remove',
+      (tester) async {
+        final baseFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'COMP.ZD2',
+                  version: '1.00',
+                  effectId: 0x01000010,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x09,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BPM.ZD2',
+                  version: '1.00',
+                  effectId: 0x09000FF0,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x0B,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'HALL.ZD2',
+                  version: '1.00',
+                  effectId: 0x0B000010,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x1F,
+              includeCloseMarker: true,
+              entries: [],
+            ),
+          ],
+        );
+
+        final h = await createConnectedMs60bPlusHarness(initialFlst: baseFlst);
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 420,
+                height: 680,
+                child: EffectBankPaletteWidget(controller: h.editor),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        List<String?> currentPaletteCategories() {
+          final dropdown = tester.widget<DropdownButton<String>>(
+            find.byKey(const Key('palette_category_dropdown')),
+          );
+          return dropdown.items!.map((i) => i.value).toList();
+        }
+
+        Future<void> selectPaletteCategory(String category) async {
+          await tester.tap(find.byKey(const Key('palette_category_dropdown')));
+          await tester.pumpAndSettle();
+          final keyFinder = find.byKey(Key('palette_category_item_$category'));
+          if (keyFinder.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              keyFinder,
+              100.0,
+              scrollable: find.byType(Scrollable).last,
+            );
+          }
+          await tester.ensureVisible(keyFinder.last);
+          await tester.tap(keyFinder.last, warnIfMissed: false);
+          await tester.pumpAndSettle();
+        }
+
+        // Before install: Custom category is not present and 0x090001A0 is not in palette
+        expect(currentPaletteCategories(), isNot(contains('Custom')));
+
+        Future<T> runWithFakeClock<T>(Future<T> future) async {
+          bool done = false;
+          late T result;
+          Object? error;
+          StackTrace? stack;
+          future.then(
+            (v) {
+              result = v;
+              done = true;
+            },
+            onError: (Object e, StackTrace s) {
+              error = e;
+              stack = s;
+              done = true;
+            },
+          );
+          for (int i = 0; i < 60 && !done; i++) {
+            await tester.pump(const Duration(milliseconds: 25));
+          }
+          if (!done) {
+            throw StateError('Timed out waiting for async operation in FakeAsync');
+          }
+          if (error != null) {
+            Error.throwWithStackTrace(error!, stack!);
+          }
+          await tester.pumpAndSettle();
+          return result;
+        }
+
+        // 1. Install cross-model SHMR_PLT.ZD2 (0x090001A0, REVERB 0x09 -> 0x0B)
+        const shmrId = 0x090001A0;
+        final shmrZd2 = _makeZd2Bytes(
+          effectId: shmrId,
+          name: 'Shimmer Rev',
+          groupByte: 0x09,
+          groupName: 'REVERB',
+          include16ByteTrailer: true,
+        );
+        final shmrZic = Uint8List.fromList([0x5A, 0x49, 0x43, 0x01, 0x02]);
+        await runWithFakeClock(
+          h.connection.installEffectOnPedal(
+            filename: 'SHMR_PLT.ZD2',
+            zd2Bytes: shmrZd2,
+            zicBytes: shmrZic,
+            remapCategoryToDevice: true,
+          ),
+        );
+
+        // Also install a custom .ZD2 in an unmapped group 0x1F -> falls back to Custom
+        const exoticId = 0x1F000999;
+        final exoticZd2 = _makeZd2Bytes(
+          effectId: exoticId,
+          name: 'EXOTIC LAB',
+          groupByte: 0x1F,
+          groupName: 'EXOTIC',
+          include16ByteTrailer: true,
+        );
+        await runWithFakeClock(
+          h.connection.installEffectOnPedal(
+            filename: 'EXOTIC.ZD2',
+            zd2Bytes: exoticZd2,
+            remapCategoryToDevice: true,
+          ),
+        );
+
+        // Live refresh WITHOUT reconnect:
+        // Reverb tab contains Shimmer Rev (FLST group 0x0B) with its cross-model badge!
+        await selectPaletteCategory('Reverb');
+        expect(
+          find.byKey(const Key('palette_click_0x090001A0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('origin_badge_crossModel_0x090001A0')),
+          findsOneWidget,
+        );
+        // Unmapped group 0x1F effect does NOT appear in Reverb
+        expect(
+          find.byKey(const Key('palette_click_0x1F000999')),
+          findsNothing,
+        );
+
+        // Tap Shimmer Rev from Reverb tab -> adds slot 1
+        await tester.tap(find.byKey(const Key('palette_click_0x090001A0')));
+        await tester.pumpAndSettle();
+        final slotFromReverb = h.editor.patch!.slots[1];
+        expect(slotFromReverb.effectId, equals('0x090001A0'));
+
+        // SFX tab (group 0x09, matching Effect ID top byte) does NOT contain Shimmer Rev!
+        await selectPaletteCategory('SFX');
+        expect(
+          find.byKey(const Key('palette_click_0x090001A0')),
+          findsNothing,
+        );
+
+        // Custom tab lists ALL installed non-stock effects (both Shimmer Rev AND EXOTIC LAB)
+        await selectPaletteCategory('Custom');
+        expect(
+          find.byKey(const Key('palette_click_0x090001A0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('palette_click_0x1F000999')),
+          findsOneWidget,
+        );
+
+        // Tap Shimmer Rev from Custom tab -> adds slot 2 with IDENTICAL Effect ID & parameters!
+        await tester.tap(find.byKey(const Key('palette_click_0x090001A0')));
+        await tester.pumpAndSettle();
+        final slotFromCustom = h.editor.patch!.slots[2];
+        expect(slotFromCustom.effectId, equals(slotFromReverb.effectId));
+        expect(
+          slotFromCustom.parameters.map((p) => p.descriptor.name).toList(),
+          equals(slotFromReverb.parameters.map((p) => p.descriptor.name).toList()),
+        );
+        expect(
+          slotFromCustom.parameters.map((p) => p.currentValue).toList(),
+          equals(slotFromReverb.parameters.map((p) => p.currentValue).toList()),
+        );
+
+        // Remove Shimmer Rev from pedal -> IMMEDIATELY disappears from Custom and Reverb tabs!
+        await runWithFakeClock(
+          h.connection.removeEffectFromPedal(intEffectId: shmrId),
+        );
+
+        expect(
+          find.byKey(const Key('palette_click_0x090001A0')),
+          findsNothing,
+        );
+        // EXOTIC LAB still present in Custom tab
+        expect(
+          find.byKey(const Key('palette_click_0x1F000999')),
+          findsOneWidget,
+        );
+
+        await selectPaletteCategory('Reverb');
+        expect(
+          find.byKey(const Key('palette_click_0x090001A0')),
+          findsNothing,
+        );
+
+        // Remove EXOTIC LAB -> Custom tab disappears cleanly without reconnect!
+        await runWithFakeClock(
+          h.connection.removeEffectFromPedal(intEffectId: exoticId),
+        );
+        expect(currentPaletteCategories(), isNot(contains('Custom')));
+      },
+    );
+  });
 }
 
 class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
@@ -1663,6 +2194,7 @@ class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
     required DeviceFamily activeFamily,
     Uint8List? zicBytes,
     bool allowOverwrite = false,
+    bool remapCategoryToDevice = true,
     void Function(ZoomEffectOperationProgress)? onProgress,
     void Function(bool suppressed)? onSuppressLiveDispatch,
     bool Function()? isCancelled,
@@ -1676,6 +2208,7 @@ class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
       activeFamily: activeFamily,
       zicBytes: zicBytes,
       allowOverwrite: allowOverwrite,
+      remapCategoryToDevice: remapCategoryToDevice,
       onProgress: onProgress,
       onSuppressLiveDispatch: onSuppressLiveDispatch,
       isCancelled: isCancelled,
