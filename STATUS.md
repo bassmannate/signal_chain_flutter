@@ -1,12 +1,26 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Category-Only Native Remapping & Pedal-Matched Effect Palette Sync Complete *(version bump to `1.4.0+5` still deferred until hardware verification)*  
-**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Category-Only Native `.ZD2` Remapping & Pedal-Matched Effect Palette Sync Completed  
+**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Remove-Dialog Patch-Usage Warning Complete *(version bump to `1.4.0+5` still deferred until hardware verification)*  
+**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Remove Effect Patch-Usage Warning Completed  
 **Last Updated:** 2026-12-01
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Milestone 2 — Remove Effect In-Memory Patch-Usage Warning
+*Status:* **Completed** *(Version held at `1.3.0+4`; strictly read-only against loaded bank data with zero extra USB-MIDI traffic)*
+- [x] **In-Memory Patch Usage Scanner (`lib/features/editor/onboard_effect_patch_usage.dart`, `lib/features/connection/device_connection_controller.dart`):**
+  * Added zero-dependency `OnboardEffectPatchUsage` / `OnboardEffectPatchReference` and `DeviceConnectionController.findLoadedPatchesUsingEffect(effectId)` scanning already-loaded `bankSlots` in memory with consistent 29-bit PTCF `EDTB` / 32-bit `FLST_SEQ` effect ID comparison and deterministic ordering by hardware patch index and 1-based slot numbers.
+- [x] **Remove Confirmation Dialog Warning (`lib/features/editor/custom_effects_dialog.dart`):**
+  * Displayed a clear amber warning banner (`remove_patch_usage_warning`) in the Remove Effect confirmation dialog whenever one or more loaded patches reference the target effect, listing up to the first 5 matching patches plus `"+N more"` and noting that affected slots will appear disabled on the pedal until replaced or the effect is reinstalled.
+  * Kept the **Remove from Pedal** confirmation button enabled so intentional removal still proceeds, and omitted the banner cleanly when zero loaded patches reference the effect.
+- [x] **Automated Verification:**
+  * Added unit tests in `test/features/editor/onboard_effect_patch_usage_test.dart` (6 tests) and widget tests in `test/features/editor/custom_effects_ui_test.dart` (3 tests).
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **598 passing tests** (0 failures).
+
+---
 
 ### 🟢 Milestone 2 — Category-Only Native `.ZD2` Group Remapping & Pedal-Matched Effect Palette Sync
 *Status:* **Completed** *(Version held at `1.3.0+4`; 32-bit Effect IDs & stored `.ZD2` files on disk untouched)*

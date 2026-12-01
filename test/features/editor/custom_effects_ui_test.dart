@@ -2172,6 +2172,413 @@ void main() {
       },
     );
   });
+
+  group('Remove confirmation dialog patch-usage warnings', () {
+    const zoomPort = MidiPortDescriptor(
+      id: 'zoom_ms60b_patch_usage',
+      name: 'ZOOM MS-60B+ MIDI 1',
+      manufacturer: 'Zoom Corporation',
+      isInput: true,
+      isOutput: true,
+    );
+
+    Uint8List buildFlstWithCustom() {
+      return buildSyntheticFlstSeq(
+        deviceName: 'MS-60B+',
+        groups: const [
+          (
+            groupByte: 0x01,
+            includeCloseMarker: true,
+            entries: [
+              (
+                filename: 'COMP.ZD2',
+                version: '1.00',
+                effectId: 0x01000010,
+                installed: true,
+              ),
+            ],
+          ),
+          (
+            groupByte: 0x04,
+            includeCloseMarker: true,
+            entries: [
+              (
+                filename: 'MY_NAM.ZD2',
+                version: '1.00',
+                effectId: 0x04000999,
+                installed: true,
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
+    testWidgets(
+      'shows affected loaded patches warning without extra MIDI reads and still allows removal',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+
+        final customBytes = _makeZd2Bytes(
+          effectId: 0x04000999,
+          name: 'MY NAM',
+        );
+        MockZoomFlashDevice(
+          transport: h.transport,
+          initialFiles: {
+            'FLST_SEQ.ZT2': buildFlstWithCustom(),
+            'MY_NAM.ZD2': customBytes,
+          },
+          totalBytes: 4 * 1024 * 1024,
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        // Populate loaded in-memory bank slots (2 matching, 1 unrelated)
+        h.connection.updateBankSlot(
+          2,
+          patchName: 'Funk Slap',
+          patch: const Patch(
+            id: 'slot_2',
+            name: 'Funk Slap',
+            deviceFamily: DeviceFamily.zoomMs60bPlus,
+            slots: [
+              EffectSlot(
+                slotIndex: 0,
+                effectId: '0x04000999',
+                effectName: 'MY NAM',
+              ),
+              EffectSlot(
+                slotIndex: 1,
+                effectId: '0x01000010',
+                effectName: 'DYN Comp',
+              ),
+              EffectSlot(
+                slotIndex: 3,
+                effectId: '0x04000999',
+                effectName: 'MY NAM',
+              ),
+            ],
+          ),
+        );
+        h.connection.updateBankSlot(
+          7,
+          patchName: 'Clean Bass',
+          patch: const Patch(
+            id: 'slot_7',
+            name: 'Clean Bass',
+            deviceFamily: DeviceFamily.zoomMs60bPlus,
+            slots: [
+              EffectSlot(
+                slotIndex: 0,
+                effectId: '0x01000010',
+                effectName: 'DYN Comp',
+              ),
+            ],
+          ),
+        );
+        h.connection.updateBankSlot(
+          15,
+          patchName: 'Solo Lead',
+          patch: const Patch(
+            id: 'slot_15',
+            name: 'Solo Lead',
+            deviceFamily: DeviceFamily.zoomMs60bPlus,
+            slots: [
+              EffectSlot(
+                slotIndex: 1,
+                effectId: '0x04000999',
+                effectName: 'MY NAM',
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final sentCountBeforeOpen = h.transport.sentMessages.length;
+
+        final removeBtn = find.byKey(
+          const Key('remove_onboard_effect_MY_NAM.ZD2'),
+        );
+        await tester.ensureVisible(removeBtn);
+        await tester.tap(removeBtn);
+        await tester.pumpAndSettle();
+
+        // Strictly read-only: opening Remove dialog emits zero extra MIDI traffic
+        expect(h.transport.sentMessages.length, sentCountBeforeOpen);
+
+        // Warning banner is shown with affected patches and disabled-slot note
+        expect(find.byKey(const Key('remove_confirm_dialog')), findsOneWidget);
+        expect(
+          find.byKey(const Key('remove_patch_usage_warning')),
+          findsOneWidget,
+        );
+        expect(find.text('Currently used in 2 loaded patches:'), findsOneWidget);
+        expect(
+          find.byKey(const Key('remove_patch_usage_item_2')),
+          findsOneWidget,
+        );
+        expect(find.text('• #02 Funk Slap (Slots 1, 4)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('remove_patch_usage_item_15')),
+          findsOneWidget,
+        );
+        expect(find.text('• #15 Solo Lead (Slot 2)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('remove_patch_usage_item_7')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('remove_patch_usage_more')), findsNothing);
+        expect(
+          find.textContaining(
+            'appear disabled on the pedal until replaced or this effect is reinstalled',
+          ),
+          findsOneWidget,
+        );
+
+        // Remove confirmation button remains enabled and removal proceeds
+        final confirmBtnFinder = find.byKey(
+          const Key('confirm_remove_from_pedal_button'),
+        );
+        final confirmBtn = tester.widget<ElevatedButton>(confirmBtnFinder);
+        expect(confirmBtn.onPressed, isNotNull);
+
+        await tester.tap(confirmBtnFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('onboard_effect_item_MY_NAM.ZD2')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'truncates affected patch list to first 5 matches plus "+N more"',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+
+        final customBytes = _makeZd2Bytes(
+          effectId: 0x04000999,
+          name: 'MY NAM',
+        );
+        MockZoomFlashDevice(
+          transport: h.transport,
+          initialFiles: {
+            'FLST_SEQ.ZT2': buildFlstWithCustom(),
+            'MY_NAM.ZD2': customBytes,
+          },
+          totalBytes: 4 * 1024 * 1024,
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        const matchingIndices = [1, 3, 5, 7, 9, 11, 13];
+        for (final idx in matchingIndices) {
+          h.connection.updateBankSlot(
+            idx,
+            patchName: 'Patch $idx',
+            patch: Patch(
+              id: 'slot_$idx',
+              name: 'Patch $idx',
+              deviceFamily: DeviceFamily.zoomMs60bPlus,
+              slots: const [
+                EffectSlot(
+                  slotIndex: 0,
+                  effectId: '0x04000999',
+                  effectName: 'MY NAM',
+                ),
+              ],
+            ),
+          );
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final removeBtn = find.byKey(
+          const Key('remove_onboard_effect_MY_NAM.ZD2'),
+        );
+        await tester.ensureVisible(removeBtn);
+        await tester.tap(removeBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('remove_patch_usage_warning')),
+          findsOneWidget,
+        );
+        expect(find.text('Currently used in 7 loaded patches:'), findsOneWidget);
+
+        // First 5 matches rendered
+        for (final idx in const [1, 3, 5, 7, 9]) {
+          expect(
+            find.byKey(Key('remove_patch_usage_item_$idx')),
+            findsOneWidget,
+          );
+        }
+        // Remaining 2 collapsed into "+2 more"
+        expect(
+          find.byKey(const Key('remove_patch_usage_item_11')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('remove_patch_usage_item_13')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('remove_patch_usage_more')),
+          findsOneWidget,
+        );
+        expect(find.text('+2 more'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'omits patch-usage warning when zero loaded patches reference the effect and proceeds cleanly',
+      (tester) async {
+        final h = createHarness();
+        final backupRepo = InMemoryFlstBackupRepository();
+        h.connection.setFlstBackupRepository(backupRepo);
+        h.connection.setCustomEffectRepository(h.customRepo);
+        h.transport.addPort(zoomPort);
+
+        final customBytes = _makeZd2Bytes(
+          effectId: 0x04000999,
+          name: 'MY NAM',
+        );
+        MockZoomFlashDevice(
+          transport: h.transport,
+          initialFiles: {
+            'FLST_SEQ.ZT2': buildFlstWithCustom(),
+            'MY_NAM.ZD2': customBytes,
+          },
+          totalBytes: 4 * 1024 * 1024,
+        );
+
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        await h.connection.connect(
+          zoomPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+        );
+
+        // Loaded bank only uses COMP.ZD2, not MY_NAM.ZD2
+        h.connection.updateBankSlot(
+          0,
+          patchName: 'Comp Only',
+          patch: const Patch(
+            id: 'slot_0',
+            name: 'Comp Only',
+            deviceFamily: DeviceFamily.zoomMs60bPlus,
+            slots: [
+              EffectSlot(
+                slotIndex: 0,
+                effectId: '0x01000010',
+                effectName: 'DYN Comp',
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: h.editor,
+                repository: h.customRepo,
+                backupRepository: backupRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final removeBtn = find.byKey(
+          const Key('remove_onboard_effect_MY_NAM.ZD2'),
+        );
+        await tester.ensureVisible(removeBtn);
+        await tester.tap(removeBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('remove_confirm_dialog')), findsOneWidget);
+        expect(
+          find.byKey(const Key('remove_patch_usage_warning')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('confirm_remove_from_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('onboard_effect_item_MY_NAM.ZD2')),
+          findsNothing,
+        );
+      },
+    );
+  });
 }
 
 class _StubOnboardEffectManager extends ZoomOnboardEffectManager {

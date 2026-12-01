@@ -22,6 +22,7 @@ import '../../protocols/sysex_codec.dart';
 import '../../protocols/zoom_file_transfer_service.dart';
 import '../../protocols/zoom_ms_plus_protocol.dart';
 import '../../protocols/zoom_onboard_effect_manager.dart';
+import '../editor/onboard_effect_patch_usage.dart';
 
 /// Callback signature for dispatching unsolicited incoming hardware updates.
 typedef HardwareUpdateHandler = void Function({
@@ -309,6 +310,15 @@ class DeviceConnectionController extends ChangeNotifier {
 
     return null;
   }
+
+  /// Strictly read-only in-memory lookup returning all currently loaded
+  /// hardware bank patches that reference [effectId] in one or more slots.
+  ///
+  /// Does not issue any USB-MIDI traffic.
+  List<OnboardEffectPatchReference> findLoadedPatchesUsingEffect(
+    String effectId,
+  ) =>
+      OnboardEffectPatchUsage.findInBank(_bankSlots, effectId);
 
   /// Sets the external update handler (e.g. from PatchEditorController).
   void setHardwareUpdateHandler(HardwareUpdateHandler? handler) {

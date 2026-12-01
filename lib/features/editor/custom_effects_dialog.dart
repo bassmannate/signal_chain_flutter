@@ -19,6 +19,7 @@ import '../../protocols/zoom_onboard_effect_manager.dart';
 import '../connection/device_connection_controller.dart';
 import '../theme/horizontal_mouse_scroll_view.dart';
 import '../theme/studio_theme.dart';
+import 'onboard_effect_patch_usage.dart';
 import 'patch_editor_controller.dart';
 
 enum _CustomEffectsTab {
@@ -134,6 +135,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   static const int _flashWarningThresholdBytes = 256 * 1024;
   static const int _flashErrorThresholdBytes =
       ZoomFlashSafetyPolicy.minFreeSpaceBytes;
+  static const int _maxVisibleAffectedPatches = 5;
 
   late final ImportFileSystem _fileSystem;
   late _CustomEffectsTab _activeTab;
@@ -1711,6 +1713,10 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   Future<void> _promptRemoveOnboardEffect(_OnboardEffectRowData row) async {
     if (row.isProtected) return;
 
+    final affectedPatches = _connection.findLoadedPatchesUsingEffect(
+      row.normalizedId,
+    );
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
@@ -1798,6 +1804,10 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                         ],
                       ),
                     ),
+                  ],
+                  if (affectedPatches.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    _buildPatchUsageWarningBox(affectedPatches),
                   ],
                   const SizedBox(height: 10),
                   _buildDialogAlertBox(
@@ -2131,6 +2141,91 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildPatchUsageWarningBox(
+    List<OnboardEffectPatchReference> affectedPatches,
+  ) {
+    final visibleMatches =
+        affectedPatches.take(_maxVisibleAffectedPatches).toList();
+    final remainingCount = affectedPatches.length - visibleMatches.length;
+    final patchLabel = affectedPatches.length == 1
+        ? '1 loaded patch'
+        : '${affectedPatches.length} loaded patches';
+
+    return Container(
+      key: const Key('remove_patch_usage_warning'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: StudioTheme.colorDirty.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: StudioTheme.colorDirty.withValues(alpha: 0.8),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.warning_amber_rounded,
+            size: 18,
+            color: StudioTheme.colorDirty,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Currently used in $patchLabel:',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final ref in visibleMatches)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text(
+                      '• ${ref.displaySummary}',
+                      key: Key('remove_patch_usage_item_${ref.patchIndex}'),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                if (remainingCount > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1, bottom: 2),
+                    child: Text(
+                      '+$remainingCount more',
+                      key: const Key('remove_patch_usage_more'),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: StudioTheme.colorDirty,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Those slots will appear disabled on the pedal until replaced or this effect is reinstalled.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Colors.white70,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
