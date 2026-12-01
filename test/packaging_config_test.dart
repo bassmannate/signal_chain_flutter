@@ -198,6 +198,10 @@ void main() {
       expect(changelog4.existsSync(), isTrue);
       expect(changelog4.readAsStringSync().trim().length, lessThanOrEqualTo(500));
 
+      final changelog5 = File('$fastlaneDir/changelogs/5.txt');
+      expect(changelog5.existsSync(), isTrue);
+      expect(changelog5.readAsStringSync().trim().length, lessThanOrEqualTo(500));
+
       final fastlaneIcon = File('$fastlaneDir/images/icon.png');
       expect(fastlaneIcon.existsSync(), isTrue);
       final iconData = ByteData.sublistView(fastlaneIcon.readAsBytesSync());
@@ -215,10 +219,10 @@ void main() {
       expect(versionMatch, isNotNull, reason: 'pubspec.yaml must declare version:');
       final pubspecVersion = versionMatch!.group(1)!;
       expect(AppInfo.version, equals(pubspecVersion));
-      expect(pubspecVersion, equals('1.3.0+4'));
+      expect(pubspecVersion, equals('1.4.0+5'));
 
       final semver = pubspecVersion.split('+').first;
-      expect(semver, equals('1.3.0'));
+      expect(semver, equals('1.4.0'));
 
       final appstreamContent = File(
         '$projectRoot/linux/packaging/io.github.bassmannate.signal_chain.appdata.xml',
@@ -235,7 +239,7 @@ void main() {
       expect(psContent, contains('[string]\$Version = "$semver"'));
 
       final rcContent = File('$projectRoot/windows/runner/Runner.rc').readAsStringSync();
-      expect(rcContent, contains('#define VERSION_AS_NUMBER 1,3,0,4'));
+      expect(rcContent, contains('#define VERSION_AS_NUMBER 1,4,0,5'));
       expect(rcContent, contains('#define VERSION_AS_STRING "$semver"'));
     });
   });

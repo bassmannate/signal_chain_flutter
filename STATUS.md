@@ -1,12 +1,22 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** v1.3.0 (`1.3.0+4`) + Milestone 2 (Onboard Zoom `.ZD2` Effect Management) Remove-Dialog Patch-Usage Warning Complete *(version bump to `1.4.0+5` still deferred until hardware verification)*  
-**Active Milestone:** Milestone 2 (Onboard Zoom `.ZD2` Effect Management) — Remove Effect Patch-Usage Warning Completed  
+**Current Status:** `v1.4.0` (`1.4.0+5`) Release Ready — Onboard Zoom `.ZD2` + `.ZIC` Effect Management Hardware-Verified on Zoom MS-60B+  
+**Active Milestone:** `v1.4.0` (`1.4.0+5`) Release Finalized  
 **Last Updated:** 2026-12-01
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Release `v1.4.0` (`1.4.0+5`) — Hardware-Verified Onboard Zoom `.ZD2` & `.ZIC` Effect Management
+*Status:* **Completed & Released** *(Bumped `pubspec.yaml`, `AppInfo.version`, packaging metadata, `README.md`, and `fastlane/metadata/android/en-US/changelogs/5.txt` to `1.4.0+5`)*
+- [x] **Hardware-Verified MS-60B+ Round-Trip:** Verified onboard `.ZD2` + companion `.ZIC` icon installation, byte-for-byte read-back verification, automatic device-prefixed local backups (`backups/flst_seq/`, `backups/zd2/`, `backups/zic/`), `FLST_SEQ.ZT2` rollback/restore, and clean removal on a physical Zoom MS-60B+.
+- [x] **Companion `.ZIC` Icon & `.ZIP` Archive Support:** Pure-Dart `.ZIP` reader (including Handy Guitar Lab archives), automatic sibling/adjacent-folder `.ZIC` icon pairing during `.ZD2`/`.ZIP` import, per-entry `.ZIC` attachment, and one-click bulk **Match `.ZIC` Folder...** pairing.
+- [x] **Category-Only `.ZD2` Group Remapping (`0x5F`):** In-memory remapping of cross-model `.ZD2` group bytes to the active pedal's native hardware category while keeping the 32-bit Effect ID unchanged for patch compatibility and leaving local `.ZD2` files untouched.
+- [x] **Pedal-Matched Effect Palette Routing & Live Refresh:** Dynamic Effect Palette & Picker categorization driven by installed `FLST_SEQ.ZT2` group bytes alongside the `Custom` view, refreshing immediately after install, remove, or restore without reconnecting.
+- [x] **Pre-Write Safety & Patch-Usage Removal Warnings:** Pre-write Effect ID and filename collision protection, mandatory `100 KiB` flash free-space floor, and in-memory scanning of loaded hardware bank patches to warn before removing effects still referenced by saved patches.
+
+---
 
 ### 🟢 Milestone 2 — Remove Effect In-Memory Patch-Usage Warning
 *Status:* **Completed** *(Version held at `1.3.0+4`; strictly read-only against loaded bank data with zero extra USB-MIDI traffic)*

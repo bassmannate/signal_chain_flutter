@@ -1,0 +1,5 @@
+- Hardware-verified MS-60B+ onboard .ZD2 and .ZIC icon install, read-back verification, local backups, and clean removal.
+- .ZIP archive import, automatic sibling .ZIC pairing, and bulk Match .ZIC Folder pairing.
+- Category-only .ZD2 group remapping preserving 32-bit Effect IDs for patch compatibility.
+- Pedal-matched Effect Palette categories with live refresh, Effect ID collision protection, and patch-usage removal warnings.
+

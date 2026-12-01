@@ -33,6 +33,18 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.4.0" date="2026-12-01">
+      <description>
+        <p>Hardware-verified Zoom MS-60B+ onboard .ZD2 and .ZIC icon management, .ZIP archive import, category-only native group remapping, pedal-matched effect palettes, and patch-usage removal warnings.</p>
+        <ul>
+          <li>Verified MS-60B+ onboard .ZD2 + companion .ZIC icon install, read-back verification, local backups, and clean removal</li>
+          <li>.ZIP archive import (including Handy Guitar Lab archives), automatic sibling .ZIC pairing, and bulk Match .ZIC Folder</li>
+          <li>Category-only .ZD2 group remapping (0x5F) preserving 32-bit Effect IDs for patch compatibility</li>
+          <li>Pedal-matched Effect Palette categories driven by live FLST_SEQ.ZT2 alongside Custom view</li>
+          <li>Pre-write Effect ID collision protection and in-memory patch-usage warnings on effect removal</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.0" date="2026-11-24">
       <description>
         <p>Hardware-accurate effect categorization, Zoom USB-MIDI onboard effect discovery, custom .ZD2 support, missing-effect safety guards, and in-app diagnostics.</p>
