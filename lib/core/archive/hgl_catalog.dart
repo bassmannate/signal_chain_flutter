@@ -1,4 +1,53 @@
+import 'dart:convert';
+
 import '../../models/device_family.dart';
+
+/// Structured error categories surfaced by [HglArchiveClient] and
+/// [HglCatalogParser].
+enum HglArchiveErrorKind {
+  /// DNS failure, socket error, TLS error, or connection/request timeout.
+  networkUnreachable,
+
+  /// Remote server returned an unexpected non-200 HTTP status code.
+  httpError,
+
+  /// Fetched `HGL_AllZDL.lst` catalog could not be parsed (e.g., malformed JSON).
+  invalidCatalog,
+
+  /// Downloaded `.ZIP` archive is corrupt, truncated, or missing expected files.
+  corruptZip,
+
+  /// Extracted `.ZD2` binary failed `Zd2Parser` validation.
+  invalidZd2,
+
+  /// Failed to persist validated effect files into local custom-effects storage.
+  storageError,
+}
+
+/// Typed exception thrown by [HglArchiveClient], `HglHttpTransport`, and
+/// [HglCatalogParser].
+class HglArchiveException implements Exception {
+  final HglArchiveErrorKind kind;
+  final String message;
+  final Uri? uri;
+  final int? statusCode;
+  final Object? cause;
+
+  const HglArchiveException({
+    required this.kind,
+    required this.message,
+    this.uri,
+    this.statusCode,
+    this.cause,
+  });
+
+  @override
+  String toString() {
+    final statusPart = statusCode != null ? ' (HTTP $statusCode)' : '';
+    final uriPart = uri != null ? ' [$uri]' : '';
+    return 'HglArchiveException.${kind.name}$statusPart: $message$uriPart';
+  }
+}
 
 /// Supported Zoom Handy Guitar Lab public archive endpoint target.
 class HglArchiveTarget {
@@ -60,16 +109,17 @@ class HglArchiveTarget {
     deviceFamily: DeviceFamily.zoomMs70cdrPlus,
   );
 
+  static const HglArchiveTarget ms200dPlus = HglArchiveTarget(
+    id: 'ms200d_plus',
+    displayName: 'MS-200D+',
+    directoryName: 'HGL_for_MS200D_Plus',
+    deviceFamily: DeviceFamily.zoomMs200dPlus,
+  );
+
   static const HglArchiveTarget ms80irPlus = HglArchiveTarget(
     id: 'ms80ir_plus',
     displayName: 'MS-80IR+',
     directoryName: 'HGL_for_MS80IR_Plus',
-  );
-
-  static const HglArchiveTarget ms90lpPlus = HglArchiveTarget(
-    id: 'ms90lp_plus',
-    displayName: 'MS-90LP+',
-    directoryName: 'HGL_for_MS90LP_Plus',
   );
 
   /// All built-in preset Zoom Handy Guitar Lab archive targets.
@@ -77,8 +127,8 @@ class HglArchiveTarget {
     ms60bPlus,
     ms50gPlus,
     ms70cdrPlus,
+    ms200dPlus,
     ms80irPlus,
-    ms90lpPlus,
   ];
 
   /// Ensures [baseUri] ends with a trailing `/` so relative path resolution
@@ -325,18 +375,64 @@ class HglCatalogParser {
     'effect',
   };
 
-  /// Parses the text content of an `HGL_AllZDL.lst` file into deduplicated
+  static const List<String> _jsonFileKeyPriority = [
+    'filename',
+    'file_name',
+    'zipfilename',
+    'zip_filename',
+    'zip',
+    'file',
+    'url',
+  ];
+
+  static const List<String> _jsonDisplayNameKeyPriority = [
+    'displayname',
+    'display_name',
+    'name',
+    'title',
+    'effectname',
+    'effect_name',
+  ];
+
+  static const List<String> _jsonVersionKeyPriority = [
+    'version',
+    'ver',
+    'rev',
+  ];
+
+  static const List<String> _jsonCategoryKeyPriority = [
+    'category',
+    'group',
+    'groupname',
+    'group_name',
+    'type',
+  ];
+
+  /// Parses the content of an `HGL_AllZDL.lst` index into deduplicated
   /// [HglCatalogEntry] records.
   ///
-  /// Tolerates UTF-8 BOMs, CRLF/CR/LF line endings, blank lines, `#` and `//`
-  /// comments, trailing whitespace, plain `<STEM>.ZIP` lines, CSV/TSV rows,
-  /// optional header rows, and unknown trailing columns.
-  static List<HglCatalogEntry> parseLines(String content) {
+  /// When the trimmed payload starts with `{` or `[`, decodes the document as
+  /// JSON using `dart:convert` (`jsonDecode`) and recursively traverses nested
+  /// maps and lists to extract effect entries. Malformed JSON throws an
+  /// [HglArchiveException] with [HglArchiveErrorKind.invalidCatalog] instead of
+  /// falling back to the line-based parser.
+  ///
+  /// For non-JSON inputs, falls back to the resilient plain-text / CSV / TSV
+  /// line parser tolerating UTF-8 BOMs, CRLF/CR/LF line endings, blank lines,
+  /// `#` and `//` comments, optional header rows, and unknown trailing columns.
+  static List<HglCatalogEntry> parseLines(String content, {Uri? sourceUri}) {
     if (content.isEmpty) return const [];
 
     var cleanedContent = content;
     if (cleanedContent.startsWith('\uFEFF')) {
       cleanedContent = cleanedContent.substring(1);
+    }
+
+    final trimmed = cleanedContent.trim();
+    if (trimmed.isEmpty) return const [];
+
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      return _parseJsonDocument(trimmed, sourceUri: sourceUri);
     }
 
     final rawLines = cleanedContent.split(RegExp(r'\r\n|\n|\r'));
@@ -374,6 +470,141 @@ class HglCatalogParser {
     }
 
     return List<HglCatalogEntry>.unmodifiable(entries);
+  }
+
+  static List<HglCatalogEntry> _parseJsonDocument(
+    String trimmedJson, {
+    Uri? sourceUri,
+  }) {
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(trimmedJson);
+    } on FormatException catch (e) {
+      throw HglArchiveException(
+        kind: HglArchiveErrorKind.invalidCatalog,
+        message: 'Failed to parse JSON HGL_AllZDL.lst catalog: ${e.message}',
+        uri: sourceUri,
+        cause: e,
+      );
+    } catch (e) {
+      throw HglArchiveException(
+        kind: HglArchiveErrorKind.invalidCatalog,
+        message: 'Failed to parse JSON HGL_AllZDL.lst catalog: $e',
+        uri: sourceUri,
+        cause: e,
+      );
+    }
+
+    final entries = <HglCatalogEntry>[];
+    final seenUpperStems = <String>{};
+    _collectJsonEntries(decoded, entries, seenUpperStems);
+    return List<HglCatalogEntry>.unmodifiable(entries);
+  }
+
+  static void _collectJsonEntries(
+    dynamic node,
+    List<HglCatalogEntry> entries,
+    Set<String> seenUpperStems,
+  ) {
+    if (node is Map) {
+      final entry = _tryExtractJsonObjectEntry(node);
+      if (entry != null && seenUpperStems.add(entry.normalizedStem)) {
+        entries.add(entry);
+      }
+      for (final value in node.values) {
+        if (value is Map || value is List) {
+          _collectJsonEntries(value, entries, seenUpperStems);
+        }
+      }
+      return;
+    }
+
+    if (node is List) {
+      for (final item in node) {
+        if (item is Map || item is List) {
+          _collectJsonEntries(item, entries, seenUpperStems);
+        } else if (item is String) {
+          final fileInfo = _extractStemAndZipName(
+            item,
+            requireArchiveExtension: true,
+          );
+          if (fileInfo != null &&
+              seenUpperStems.add(fileInfo.stem.toUpperCase())) {
+            entries.add(
+              HglCatalogEntry(
+                stem: fileInfo.stem,
+                zipFileName: fileInfo.zipFileName,
+              ),
+            );
+          }
+        }
+      }
+    }
+  }
+
+  static HglCatalogEntry? _tryExtractJsonObjectEntry(
+    Map<dynamic, dynamic> map,
+  ) {
+    final lowerKeyValues = <String, dynamic>{};
+    for (final entry in map.entries) {
+      final key = entry.key;
+      if (key is String) {
+        lowerKeyValues.putIfAbsent(key.trim().toLowerCase(), () => entry.value);
+      }
+    }
+    if (lowerKeyValues.isEmpty) return null;
+
+    ({String stem, String zipFileName})? fileInfo;
+    for (final key in _jsonFileKeyPriority) {
+      final raw = lowerKeyValues[key];
+      if (raw is! String) continue;
+      final candidate = _extractStemAndZipName(
+        raw,
+        requireArchiveExtension: true,
+      );
+      if (candidate != null) {
+        fileInfo = candidate;
+        break;
+      }
+    }
+    if (fileInfo == null) return null;
+
+    final displayName = _readJsonScalarString(
+      lowerKeyValues,
+      _jsonDisplayNameKeyPriority,
+    );
+    final version = _readJsonScalarString(
+      lowerKeyValues,
+      _jsonVersionKeyPriority,
+    );
+    final category = _readJsonScalarString(
+      lowerKeyValues,
+      _jsonCategoryKeyPriority,
+    );
+
+    return HglCatalogEntry(
+      stem: fileInfo.stem,
+      zipFileName: fileInfo.zipFileName,
+      category: category,
+      version: version,
+      displayName: displayName,
+    );
+  }
+
+  static String? _readJsonScalarString(
+    Map<String, dynamic> lowerKeyValues,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final raw = lowerKeyValues[key];
+      if (raw is String) {
+        final trimmed = raw.trim();
+        if (trimmed.isNotEmpty) return trimmed;
+      } else if (raw is num) {
+        return raw.toString();
+      }
+    }
+    return null;
   }
 
   static List<String> _splitColumns(String line) {
@@ -585,8 +816,9 @@ class HglCatalogParser {
   }
 
   static ({String stem, String zipFileName})? _extractStemAndZipName(
-    String rawToken,
-  ) {
+    String rawToken, {
+    bool requireArchiveExtension = false,
+  }) {
     var cleaned = rawToken.trim();
     if (cleaned.isEmpty) return null;
 
@@ -598,14 +830,38 @@ class HglCatalogParser {
     }
     if (cleaned.isEmpty) return null;
 
-    // Normalize slashes and guard against path traversal.
-    final normalizedPath = cleaned.replaceAll('\\', '/');
-    final segments = normalizedPath.split('/');
-    if (segments.any((s) => s == '..')) {
-      return null;
+    final String baseName;
+    if (cleaned.contains('://')) {
+      // Full URL (e.g., http://www.zoom.co.jp/archive/GUITAR_LAB/.../COMP.zip).
+      final withoutQueryOrFragment = cleaned.split('?').first.split('#').first;
+      final rawSegments = withoutQueryOrFragment
+          .replaceAll('\\', '/')
+          .split('/');
+      if (rawSegments.any(
+        (s) => s == '..' || s.toLowerCase().contains('%2e%2e'),
+      )) {
+        return null;
+      }
+      final uri = Uri.tryParse(cleaned);
+      if (uri == null) return null;
+      final nonEmptySegments = uri.pathSegments
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (nonEmptySegments.isEmpty ||
+          nonEmptySegments.any((s) => s == '..')) {
+        return null;
+      }
+      baseName = nonEmptySegments.last.trim();
+    } else {
+      // Relative path or bare filename.
+      final normalizedPath = cleaned.replaceAll('\\', '/');
+      final segments = normalizedPath.split('/');
+      if (segments.any((s) => s == '..')) {
+        return null;
+      }
+      baseName = segments.last.trim();
     }
 
-    final baseName = segments.last.trim();
     if (baseName.isEmpty) return null;
 
     final lowerBase = baseName.toLowerCase();
@@ -619,6 +875,9 @@ class HglCatalogParser {
       stem = baseName.substring(0, baseName.length - 4);
       zipFileName = '$stem.ZIP';
     } else {
+      if (requireArchiveExtension) {
+        return null;
+      }
       // Bare stem token (no extension)
       stem = baseName;
       zipFileName = '$stem.ZIP';

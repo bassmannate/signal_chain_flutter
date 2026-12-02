@@ -494,6 +494,72 @@ void main() {
       expect(transport.requestedUris.length, equals(1));
     });
 
+    test('fetches and parses JSON HGL_AllZDL.lst and surfaces invalidCatalog on malformed JSON', () async {
+      final jsonPayload = json.encode({
+        'modelId': '0x25',
+        'modelName': 'MS-200D+',
+        'list': [
+          {
+            'fileName': 'GOLD_DRV.zip',
+            'name': 'Gold Drive',
+            'version': '1.00',
+            'type': 'DRIVE',
+            'url':
+                'http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS200D_Plus/ZDLF/GOLD_DRV.zip',
+          },
+          {
+            'fileName': 'KLN_BST.ZIP',
+            'version': '1.10',
+            'type': 'BOOST',
+          },
+        ],
+      });
+
+      final jsonClient = HglArchiveClient(
+        baseUri: testBaseUri,
+        transport: MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(utf8.encode(jsonPayload)),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        }),
+        customEffectRepository: InMemoryCustomEffectRepository(),
+      );
+
+      final catalog = await jsonClient.fetchCatalog(HglArchiveTarget.ms200dPlus);
+      expect(catalog.entries.length, equals(2));
+      expect(catalog.findByStem('GOLD_DRV')?.displayName, equals('Gold Drive'));
+      expect(catalog.findByStem('GOLD_DRV')?.zipFileName, equals('GOLD_DRV.zip'));
+      expect(catalog.findByStem('KLN_BST')?.category, equals('BOOST'));
+
+      final malformedClient = HglArchiveClient(
+        baseUri: testBaseUri,
+        transport: MockHglHttpTransport(
+          (_) => HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(utf8.encode('{"modelName": "MS-60B+", "list": [')),
+          ),
+        ),
+        customEffectRepository: InMemoryCustomEffectRepository(),
+      );
+
+      await expectLater(
+        () => malformedClient.fetchCatalog(HglArchiveTarget.ms60bPlus),
+        throwsA(
+          isA<HglArchiveException>()
+              .having((e) => e.kind, 'kind', HglArchiveErrorKind.invalidCatalog)
+              .having(
+                (e) => e.uri?.path,
+                'uri.path',
+                endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst'),
+              ),
+        ),
+      );
+    });
+
     test('surfaces structured HTTP error and networkUnreachable error kinds', () async {
       final repo = InMemoryCustomEffectRepository();
 
@@ -510,7 +576,7 @@ void main() {
       );
 
       await expectLater(
-        () => http503Client.fetchCatalog(HglArchiveTarget.ms90lpPlus),
+        () => http503Client.fetchCatalog(HglArchiveTarget.ms200dPlus),
         throwsA(
           isA<HglArchiveException>()
               .having((e) => e.kind, 'kind', HglArchiveErrorKind.httpError)

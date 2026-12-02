@@ -1,0 +1,1059 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:signal_chain_flutter/core/archive/hgl_archive_client.dart';
+import 'package:signal_chain_flutter/core/archive/hgl_catalog.dart';
+import 'package:signal_chain_flutter/core/import/simple_zip_reader.dart';
+import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
+import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
+import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
+import 'package:signal_chain_flutter/core/storage/file_system_custom_effect_repository.dart';
+import 'package:signal_chain_flutter/core/zd2/zd2_parser.dart';
+import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
+import 'package:signal_chain_flutter/features/editor/custom_effects_dialog.dart';
+import 'package:signal_chain_flutter/features/editor/hgl_archive_browser_dialog.dart';
+import 'package:signal_chain_flutter/features/editor/patch_editor_controller.dart';
+import 'package:signal_chain_flutter/features/theme/studio_theme.dart';
+import 'package:signal_chain_flutter/models/device_family.dart';
+import 'package:signal_chain_flutter/models/patch.dart';
+import 'package:signal_chain_flutter/protocols/catalogs/effect_catalog.dart';
+
+Uint8List _buildSyntheticZd2({
+  int targetMask = 0x00000080,
+  String version = '1.10',
+  int groupByte = 0x0B,
+  required int effectId,
+  required String name,
+  String groupName = 'REVERB',
+}) {
+  final header = Uint8List(0x80);
+  final bd = ByteData.sublistView(header);
+  header.setRange(0, 4, ascii.encode('ZDLF'));
+  bd.setUint32(0x04, 120, Endian.little);
+  bd.setUint32(0x0C, targetMask, Endian.little);
+
+  final verBytes = ascii.encode(version);
+  for (int i = 0; i < verBytes.length && i < 4; i++) {
+    header[0x59 + i] = verBytes[i];
+  }
+  header[0x5F] = groupByte & 0xFF;
+  bd.setUint32(0x60, effectId, Endian.little);
+
+  final nameBytes = ascii.encode(name);
+  for (int i = 0; i < nameBytes.length && i < 10; i++) {
+    header[0x64 + i] = nameBytes[i];
+  }
+  final grpBytes = ascii.encode(groupName);
+  for (int i = 0; i < grpBytes.length && i < 10; i++) {
+    header[0x6F + i] = grpBytes[i];
+  }
+
+  final prmeJson = utf8.encode(
+    json.encode({
+      'Parameters': [
+        {'name': 'OnOff', 'mmax': 1, 'default': 1},
+        {'name': 'Decay', 'mmax': 100, 'default': 50},
+        {'name': 'Mix', 'mmax': 100, 'default': 40},
+      ],
+    }),
+  );
+
+  final builder = BytesBuilder(copy: false)..add(header);
+  final secHeader = Uint8List(8);
+  secHeader.setRange(0, 4, ascii.encode('PRME'));
+  ByteData.sublistView(secHeader).setUint32(4, prmeJson.length, Endian.little);
+  builder
+    ..add(secHeader)
+    ..add(prmeJson)
+    ..add(Uint8List(16));
+
+  final bytes = builder.toBytes();
+  final crc = Zd2Parser.calculatePayloadChecksum(
+    bytes,
+    exclude16ByteTrailer: true,
+  );
+  ByteData.sublistView(bytes).setUint32(0x08, crc, Endian.little);
+  return bytes;
+}
+
+class _MockHglHttpTransport extends HglHttpTransport {
+  FutureOr<HglHttpResponse> Function(Uri uri) handler;
+  final List<Uri> requestedUris = [];
+
+  _MockHglHttpTransport(this.handler);
+
+  @override
+  Future<HglHttpResponse> get(
+    Uri uri, {
+    Duration? connectionTimeout,
+    Duration? requestTimeout,
+  }) async {
+    requestedUris.add(uri);
+    return await handler(uri);
+  }
+}
+
+Future<void> _settleRealIo(WidgetTester tester) async {
+  // Drive both real OS disk I/O (FileSystemCustomEffectRepository) and FakeAsync
+  // microtasks until any in-flight loading/download spinners complete.
+  for (int i = 0; i < 120; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 15)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+    if (i >= 8 && find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+      break;
+    }
+  }
+  // Flush any trailing post-setState repository availability checks (e.g. hasZic).
+  for (int i = 0; i < 12; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  final testBaseUri = Uri.parse('https://example.test/archive/GUITAR_LAB/');
+
+  setUp(() {
+    EffectCatalogRegistry.reset();
+    EffectCatalogRegistry.ensureInitialized();
+  });
+
+  tearDown(() {
+    EffectCatalogRegistry.clearCustomEffects();
+  });
+
+  group('HglArchiveBrowserDialog — Model Selector, Search, Filters & Badges', () {
+    testWidgets(
+      'defaults to matched connected device family or MS-60B+, renders MS-200D+ without MS-90LP+, shows MS-80IR+ helper note, and parses Zoom JSON catalogs',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('hgl_ui_models_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final repo = FileSystemCustomEffectRepository.inDirectory(tempDir);
+
+        final transport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_for_MS70CDR_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  json.encode({
+                    'modelId': '0x26',
+                    'modelName': 'MS-70CDR+',
+                    'effects': [
+                      {
+                        'fileName': 'SHMR_PLT.ZIP',
+                        'name': 'Shimmer Plate',
+                        'version': '1.10',
+                        'type': 'REVERB',
+                        'url':
+                            'http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS70CDR_Plus/ZDLF/SHMR_PLT.ZIP',
+                      },
+                    ],
+                  }),
+                ),
+              ),
+            );
+          }
+          if (uri.path.endsWith('/HGL_for_MS80IR_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  json.encode({
+                    'modelId': '0x28',
+                    'modelName': 'MS-80IR+',
+                    'effects': [
+                      {
+                        'fileName': 'ROOM_RVB.zip',
+                        'name': 'Studio Room',
+                        'version': '1.00',
+                        'type': 'REVERB',
+                      },
+                      {
+                        'fileName': 'US_CLEAN.zir',
+                        'name': 'US Clean IR',
+                        'version': '1.00',
+                        'type': 'AMP',
+                      },
+                    ],
+                  }),
+                ),
+              ),
+            );
+          }
+          if (uri.path.endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  json.encode({
+                    'modelId': '0x25',
+                    'modelName': 'MS-200D+',
+                    'list': [
+                      {
+                        'fileName': 'GOLD_DRV.zip',
+                        'name': 'Gold Drive',
+                        'version': '1.00',
+                        'type': 'DRIVE',
+                        'url':
+                            'http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS200D_Plus/ZDLF/GOLD_DRV.zip',
+                      },
+                    ],
+                  }),
+                ),
+              ),
+            );
+          }
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                json.encode({
+                  'modelId': '0x27',
+                  'modelName': 'MS-60B+',
+                  'list': [
+                    {
+                      'fileName': 'BASS_DRV.ZIP',
+                      'name': 'Bass Drive',
+                      'version': '1.00',
+                      'type': 'DRIVE',
+                    },
+                  ],
+                }),
+              ),
+            ),
+          );
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: transport,
+          customEffectRepository: repo,
+        );
+
+        // 1. Unmatched family (Line 6) resolves to MS-60B+; MS-200D+ resolves to ms200dPlus
+        expect(
+          HglArchiveBrowserDialog.resolveInitialTarget(
+            connectedDeviceFamily: DeviceFamily.line6BassPodPro,
+          ),
+          equals(HglArchiveTarget.ms60bPlus),
+        );
+        expect(
+          HglArchiveBrowserDialog.resolveInitialTarget(
+            connectedDeviceFamily: DeviceFamily.zoomMs200dPlus,
+          ),
+          equals(HglArchiveTarget.ms200dPlus),
+        );
+        // Null (disconnected) resolves to MS-60B+
+        expect(
+          HglArchiveBrowserDialog.resolveInitialTarget(),
+          equals(HglArchiveTarget.ms60bPlus),
+        );
+
+        // 2. Matched connected family (MS-70CDR+) selects MS-70CDR+ initially
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+                connectedDeviceFamily: DeviceFamily.zoomMs70cdrPlus,
+              ),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+        expect(tester.takeException(), isNull);
+
+        // All 5 presets rendered (including MS-200D+ and excluding MS-90LP+)
+        for (final preset in HglArchiveTarget.presets) {
+          expect(
+            find.byKey(Key('hgl_target_chip_${preset.id}')),
+            findsOneWidget,
+          );
+        }
+        expect(
+          find.byKey(const Key('hgl_target_chip_ms200d_plus')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('hgl_target_chip_ms90lp_plus')),
+          findsNothing,
+        );
+        expect(find.text('MS-90LP+'), findsNothing);
+        expect(find.byKey(const Key('hgl_ms80ir_helper_note')), findsNothing);
+
+        final cdrChip = tester.widget<ChoiceChip>(
+          find.byKey(const Key('hgl_target_chip_ms70cdr_plus')),
+        );
+        expect(cdrChip.selected, isTrue);
+        expect(find.text('Shimmer Plate'), findsOneWidget);
+
+        // Switch to MS-80IR+ -> shows .ZIR/.ZD2 helper note and lists only .ZD2/.zip effects
+        await tester.tap(find.byKey(const Key('hgl_target_chip_ms80ir_plus')));
+        await _settleRealIo(tester);
+
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.byKey(const Key('hgl_target_chip_ms80ir_plus')),
+              )
+              .selected,
+          isTrue,
+        );
+        expect(find.byKey(const Key('hgl_ms80ir_helper_note')), findsOneWidget);
+        expect(find.textContaining('.ZIR'), findsOneWidget);
+        expect(find.textContaining('.ZD2'), findsWidgets);
+        expect(find.text('Studio Room'), findsOneWidget);
+        expect(find.text('US Clean IR'), findsNothing);
+        expect(find.text('Shimmer Plate'), findsNothing);
+
+        // Switch to MS-200D+ -> hides MS-80IR+ helper note and loads drive effects
+        await tester.tap(find.byKey(const Key('hgl_target_chip_ms200d_plus')));
+        await _settleRealIo(tester);
+        expect(find.byKey(const Key('hgl_ms80ir_helper_note')), findsNothing);
+        expect(find.text('Gold Drive'), findsOneWidget);
+
+        // Manual catalog refresh button re-queries current model catalog
+        final countBeforeRefresh = transport.requestedUris.length;
+        await tester.tap(find.byKey(const Key('hgl_refresh_catalog_button')));
+        await _settleRealIo(tester);
+        expect(transport.requestedUris.length, equals(countBeforeRefresh + 1));
+        expect(
+          transport.requestedUris.last.path,
+          endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst'),
+        );
+      },
+    );
+
+    testWidgets(
+      'displays Cached, ZIC Paired, No ZIC, and Available badges and filters by stem/displayName and status chips',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('hgl_ui_badges_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final repo = FileSystemCustomEffectRepository.inDirectory(tempDir);
+
+        // Pre-populate temp-dir repo with:
+        // 1) SHMR_PLT (.ZD2 + .ZIC paired)
+        // 2) TAPE_DLY (.ZD2 cached without .ZIC)
+        final shmrZd2 = _buildSyntheticZd2(
+          effectId: 0x0B000777,
+          name: 'SHMR PLT',
+        );
+        final shmrZic = Uint8List.fromList([0x5A, 0x49, 0x43, 0x01]);
+        final tapeZd2 = _buildSyntheticZd2(
+          effectId: 0x0A000555,
+          name: 'TAPE DLY',
+          groupByte: 0x0A,
+          groupName: 'DELAY',
+        );
+
+        await tester.runAsync(() async {
+          final parsedShmr = Zd2Parser.parse(
+            shmrZd2,
+            sourceFilename: 'SHMR_PLT.ZD2',
+          );
+          await repo.upsert(
+            CustomEffectEntry.fromParsedZd2(parsedShmr).copyWith(
+              zicFilename: 'SHMR_PLT.ZIC',
+            ),
+            rawBytes: shmrZd2,
+            zicBytes: shmrZic,
+          );
+
+          final parsedTape = Zd2Parser.parse(
+            tapeZd2,
+            sourceFilename: 'TAPE_DLY.ZD2',
+          );
+          await repo.upsert(
+            CustomEffectEntry.fromParsedZd2(parsedTape),
+            rawBytes: tapeZd2,
+          );
+        });
+
+        final transport = _MockHglHttpTransport((uri) {
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                'SHMR_PLT.ZIP,REVERB,1.10,Shimmer Plate\r\n'
+                'TAPE_DLY.ZIP,DELAY,1.00,Vintage Tape\r\n'
+                'CHORUS_X.ZIP,MODULATION,1.20,Stereo Chorus X\r\n',
+              ),
+            ),
+          );
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: transport,
+          customEffectRepository: repo,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+              ),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+
+        // Verify per-row cache & ZIC badges + action labels
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_cache_badge_SHMR_PLT')),
+            matching: find.text('Cached'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_zic_badge_SHMR_PLT')),
+            matching: find.text('ZIC Paired'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_download_button_SHMR_PLT')),
+            matching: find.text('Re-download'),
+          ),
+          findsOneWidget,
+        );
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_cache_badge_TAPE_DLY')),
+            matching: find.text('Cached'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_zic_badge_TAPE_DLY')),
+            matching: find.text('No ZIC'),
+          ),
+          findsOneWidget,
+        );
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_cache_badge_CHORUS_X')),
+            matching: find.text('Available'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('hgl_zic_badge_CHORUS_X')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_download_button_CHORUS_X')),
+            matching: find.text('Download'),
+          ),
+          findsOneWidget,
+        );
+
+        // Filter by status: Available -> only CHORUS_X
+        await tester.tap(find.byKey(const Key('hgl_filter_available')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_CHORUS_X')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_SHMR_PLT')), findsNothing);
+        expect(find.byKey(const Key('hgl_entry_row_TAPE_DLY')), findsNothing);
+
+        // Filter by status: Cached -> SHMR_PLT and TAPE_DLY
+        await tester.tap(find.byKey(const Key('hgl_filter_cached')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_SHMR_PLT')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_TAPE_DLY')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_CHORUS_X')), findsNothing);
+
+        // Reset to All, test instant search by stem ('tape_dly')
+        await tester.tap(find.byKey(const Key('hgl_filter_all')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('hgl_search_input')),
+          'tape_dly',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_TAPE_DLY')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_SHMR_PLT')), findsNothing);
+        expect(find.byKey(const Key('hgl_entry_row_CHORUS_X')), findsNothing);
+
+        // Search by displayName ('Stereo Chorus')
+        await tester.enterText(
+          find.byKey(const Key('hgl_search_input')),
+          'Stereo Chorus',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_CHORUS_X')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_TAPE_DLY')), findsNothing);
+
+        // Clear search button restores all 3 rows
+        await tester.tap(find.byKey(const Key('hgl_search_clear_button')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_SHMR_PLT')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_TAPE_DLY')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_CHORUS_X')), findsOneWidget);
+      },
+    );
+  });
+
+  group('HglArchiveBrowserDialog — Single, Batch Download & Network Retry', () {
+    testWidgets(
+      'single download shows per-row spinner, saves auto-paired .ZD2 + .ZIC to temp dir, and updates badge to Cached + ZIC Paired',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('hgl_ui_single_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final repo = FileSystemCustomEffectRepository.inDirectory(tempDir);
+
+        final chorusZd2 = _buildSyntheticZd2(
+          effectId: 0x06000444,
+          name: 'CHORUS X',
+          groupByte: 0x06,
+          groupName: 'MODULATION',
+        );
+        final chorusZic = Uint8List.fromList([0xAA, 0xBB, 0xCC, 0xDD]);
+        final zd2Gate = Completer<HglHttpResponse>();
+
+        final transport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode('CHORUS_X.ZIP,MODULATION,1.00,Chorus X\r\n'),
+              ),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/CHORUS_X.ZIP')) {
+            return zd2Gate.future;
+          }
+          if (uri.path.endsWith('/EffectIcon/ZIC/CHORUS_X.zip')) {
+            return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+          }
+          if (uri.path.endsWith('/EffectIcon/ZIC/CHORUS_X.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'CHORUS_X.ZIC': chorusZic}),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: transport,
+          customEffectRepository: repo,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+              ),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+
+        // Tap single Download button -> shows per-row spinner while in flight
+        await tester.tap(find.byKey(const Key('hgl_download_button_CHORUS_X')));
+        await tester.pump();
+        expect(find.byKey(const Key('hgl_row_spinner_CHORUS_X')), findsOneWidget);
+
+        // Release download response
+        zd2Gate.complete(
+          HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: SimpleZipReader.buildZip({'CHORUS_X.ZD2': chorusZd2}),
+          ),
+        );
+        await _settleRealIo(tester);
+
+        // Spinner gone; row now shows Cached + ZIC Paired + Re-download
+        expect(find.byKey(const Key('hgl_row_spinner_CHORUS_X')), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_cache_badge_CHORUS_X')),
+            matching: find.text('Cached'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_zic_badge_CHORUS_X')),
+            matching: find.text('ZIC Paired'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_download_button_CHORUS_X')),
+            matching: find.text('Re-download'),
+          ),
+          findsOneWidget,
+        );
+
+        // Verify files persisted on disk in tempDir
+        await tester.runAsync(() async {
+          final entries = await repo.loadAll();
+          expect(entries.length, equals(1));
+          expect(entries.single.zicFilename, equals('CHORUS_X.ZIC'));
+          expect(
+            await repo.loadBinary('0x06000444', generationTag: 'zoomMsPlus'),
+            equals(chorusZd2),
+          );
+          expect(
+            await repo.loadZic('0x06000444', generationTag: 'zoomMsPlus'),
+            equals(chorusZic),
+          );
+        });
+      },
+    );
+
+    testWidgets(
+      'multi-select batch download shows sequential progress (Downloading X of N...) and collects per-item errors without aborting remaining items',
+      (tester) async {
+        final repo = InMemoryCustomEffectRepository();
+        final fxOneZd2 = _buildSyntheticZd2(effectId: 0x0B000101, name: 'FX ONE');
+        final fxThreeZd2 = _buildSyntheticZd2(
+          effectId: 0x0B000103,
+          name: 'FX THREE',
+        );
+        final fxOneZic = Uint8List.fromList([0x01, 0x02, 0x03]);
+
+        final gateOne = Completer<HglHttpResponse>();
+        final gateThree = Completer<HglHttpResponse>();
+
+        final transport = _MockHglHttpTransport((uri) {
+          final p = uri.path;
+          if (p.endsWith('/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  'FX_ONE.ZIP,REVERB,1.00,Effect One\r\n'
+                  'FX_BROKEN.ZIP,DRIVE,1.00,Broken Effect\r\n'
+                  'FX_THREE.ZIP,DELAY,1.00,Effect Three\r\n',
+                ),
+              ),
+            );
+          }
+          if (p.endsWith('/ZDLF/FX_ONE.ZIP')) return gateOne.future;
+          if (p.endsWith('/EffectIcon/ZIC/FX_ONE.zip')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'FX_ONE.ZIC': fxOneZic}),
+            );
+          }
+          if (p.endsWith('/ZDLF/FX_BROKEN.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 500,
+              bodyBytes: Uint8List(0),
+              reasonPhrase: 'Internal Server Error',
+            );
+          }
+          if (p.endsWith('/ZDLF/FX_THREE.ZIP')) return gateThree.future;
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: transport,
+          customEffectRepository: repo,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Select all 3 items via checkboxes
+        await tester.tap(find.byKey(const Key('hgl_select_checkbox_FX_ONE')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('hgl_select_checkbox_FX_BROKEN')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('hgl_select_checkbox_FX_THREE')));
+        await tester.pump();
+
+        expect(find.text('Download Selected (3)'), findsOneWidget);
+
+        // Start batch download -> pauses on item 1
+        await tester.tap(find.byKey(const Key('hgl_download_selected_button')));
+        await tester.pump();
+
+        expect(
+          find.byKey(const Key('hgl_batch_progress_banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Downloading 1 of 3...'), findsOneWidget);
+        expect(find.byKey(const Key('hgl_row_spinner_FX_ONE')), findsOneWidget);
+
+        // Complete item 1 -> item 2 fails with HTTP 500 -> advances to item 3 without aborting!
+        gateOne.complete(
+          HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: SimpleZipReader.buildZip({'FX_ONE.ZD2': fxOneZd2}),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.textContaining('Downloading 3 of 3...'), findsOneWidget);
+        expect(
+          find.byKey(const Key('hgl_row_spinner_FX_THREE')),
+          findsOneWidget,
+        );
+
+        // Complete item 3
+        gateThree.complete(
+          HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: SimpleZipReader.buildZip({'FX_THREE.ZD2': fxThreeZd2}),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Verify partial-error summary & outcomes
+        expect(
+          find.byKey(const Key('hgl_download_outcomes_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Downloaded 2 of 3 selected effects (1 failed).'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('hgl_outcome_FX_ONE')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_outcome_FX_BROKEN')), findsOneWidget);
+        expect(find.textContaining('HTTP 500'), findsOneWidget);
+        expect(find.byKey(const Key('hgl_outcome_FX_THREE')), findsOneWidget);
+
+        // Both valid effects persisted; failed effect stays checked for easy retry
+        expect((await repo.loadAll()).length, equals(2));
+        expect(await client.getCachedStems(), equals({'FX_ONE', 'FX_THREE'}));
+        expect(
+          tester
+              .widget<Checkbox>(
+                find.byKey(const Key('hgl_select_checkbox_FX_BROKEN')),
+              )
+              .value,
+          isTrue,
+        );
+        expect(
+          tester
+              .widget<Checkbox>(
+                find.byKey(const Key('hgl_select_checkbox_FX_ONE')),
+              )
+              .value,
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'renders networkUnreachable, httpError, and malformed-JSON invalidCatalog states and recovers on Retry',
+      (tester) async {
+        final repo = InMemoryCustomEffectRepository();
+        int attempt = 0;
+
+        final transport = _MockHglHttpTransport((uri) {
+          attempt++;
+          if (attempt == 1) {
+            throw const SocketException('No route to host');
+          }
+          if (attempt == 2) {
+            return HglHttpResponse(
+              statusCode: 503,
+              bodyBytes: Uint8List(0),
+              reasonPhrase: 'Service Unavailable',
+            );
+          }
+          if (attempt == 3) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode('{"modelId": "0x27", "list": [{"fileName": "COMP.zip"'),
+              ),
+            );
+          }
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                json.encode({
+                  'modelId': '0x27',
+                  'modelName': 'MS-60B+',
+                  'list': [
+                    {
+                      'fileName': 'SHMR_PLT.ZIP',
+                      'name': 'Shimmer Plate',
+                      'version': '1.10',
+                      'type': 'REVERB',
+                    },
+                  ],
+                }),
+              ),
+            ),
+          );
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: transport,
+          customEffectRepository: repo,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Attempt 1: networkUnreachable
+        expect(find.byKey(const Key('hgl_catalog_error_state')), findsOneWidget);
+        expect(find.text('Unable to Reach Zoom Archive'), findsOneWidget);
+        expect(find.textContaining('No route to host'), findsOneWidget);
+
+        // Tap Retry -> Attempt 2: HTTP 503
+        await tester.tap(find.byKey(const Key('hgl_catalog_retry_button')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_catalog_error_state')), findsOneWidget);
+        expect(find.text('Archive Server Error (HTTP 503)'), findsOneWidget);
+
+        // Tap Retry -> Attempt 3: malformed JSON -> Invalid Archive Catalog error
+        await tester.tap(find.byKey(const Key('hgl_catalog_retry_button')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_catalog_error_state')), findsOneWidget);
+        expect(find.text('Invalid Archive Catalog'), findsOneWidget);
+        expect(find.textContaining('JSON'), findsOneWidget);
+
+        // Tap Retry -> Attempt 4: valid JSON HTTP 200 success
+        await tester.tap(find.byKey(const Key('hgl_catalog_retry_button')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_catalog_error_state')), findsNothing);
+        expect(find.byKey(const Key('hgl_entry_row_SHMR_PLT')), findsOneWidget);
+        expect(find.text('Shimmer Plate'), findsOneWidget);
+      },
+    );
+  });
+
+  group('CustomEffectsDialog Integration & Parent Library Refresh', () {
+    testWidgets(
+      'Browse Zoom Archive defaults to connected pedal family, downloads auto-paired .ZD2 + .ZIC into temp dir, and refreshes CustomEffectsDialog immediately',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('hgl_ui_parent_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final customRepo = FileSystemCustomEffectRepository.inDirectory(tempDir);
+
+        final midiTransport = MockMidiTransport();
+        const ms50gPort = MidiPortDescriptor(
+          id: 'zoom_ms50gp',
+          name: 'ZOOM MS-50G+',
+          manufacturer: 'Zoom Corporation',
+          isInput: true,
+          isOutput: true,
+        );
+        midiTransport.addPort(ms50gPort);
+
+        final connection = DeviceConnectionController(
+          transport: midiTransport,
+          defaultFamily: DeviceFamily.zoomMs50gPlus,
+          enableHotPlugPolling: false,
+          isTest: true,
+        );
+        connection.setCustomEffectRepository(customRepo);
+
+        final editor = PatchEditorController(
+          transport: midiTransport,
+          connectionController: connection,
+          initialPatch: const Patch(
+            id: 'test_patch',
+            name: 'Init',
+            deviceFamily: DeviceFamily.zoomMs50gPlus,
+            slots: [],
+          ),
+        );
+        editor.setCustomEffectRepository(customRepo);
+
+        addTearDown(() async {
+          editor.dispose();
+          connection.dispose();
+          await midiTransport.dispose();
+        });
+
+        await connection.connect(
+          ms50gPort,
+          explicitFamily: DeviceFamily.zoomMs50gPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+          autoDiscoverEffects: false,
+        );
+
+        final shmrZd2 = _buildSyntheticZd2(
+          effectId: 0x0B000777,
+          name: 'SHMR PLT',
+          groupByte: 0x0B,
+          groupName: 'REVERB',
+        );
+        final shmrZic = Uint8List.fromList([0x5A, 0x49, 0x43, 0x99]);
+
+        final httpTransport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_for_MS50G_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode('SHMR_PLT.ZIP,REVERB,1.10,Shimmer Plate\r\n'),
+              ),
+            );
+          }
+          if (uri.path.endsWith('/HGL_for_MS50G_Plus/ZDLF/SHMR_PLT.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'SHMR_PLT.ZD2': shmrZd2}),
+            );
+          }
+          if (uri.path.endsWith('/HGL_for_MS50G_Plus/EffectIcon/ZIC/SHMR_PLT.zip')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'SHMR_PLT.ZIC': shmrZic}),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final archiveClient = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: httpTransport,
+          customEffectRepository: customRepo,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: CustomEffectsDialog(
+                editorController: editor,
+                repository: customRepo,
+                archiveClient: archiveClient,
+                initialTabIndex: 1, // Local Library tab
+              ),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+
+        // Parent local library starts empty
+        expect(find.byKey(const Key('custom_effects_empty_state')), findsOneWidget);
+        expect(
+          find.byKey(const Key('custom_effects_browse_archive_button')),
+          findsOneWidget,
+        );
+
+        // Open Zoom Archive Browser
+        await tester.tap(
+          find.byKey(const Key('custom_effects_browse_archive_button')),
+        );
+        await _settleRealIo(tester);
+
+        expect(
+          find.byKey(const Key('hgl_archive_browser_dialog')),
+          findsOneWidget,
+        );
+        // Defaults to connected MS-50G+
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.byKey(const Key('hgl_target_chip_ms50g_plus')),
+              )
+              .selected,
+          isTrue,
+        );
+
+        // Download SHMR_PLT
+        await tester.tap(find.byKey(const Key('hgl_download_button_SHMR_PLT')));
+        await _settleRealIo(tester);
+
+        // Close archive browser dialog
+        await tester.tap(find.byKey(const Key('hgl_browser_close_button')));
+        await _settleRealIo(tester);
+
+        // Newly downloaded .ZD2 + .ZIC pair immediately appears in CustomEffectsDialog!
+        expect(
+          find.byKey(const Key('hgl_archive_browser_dialog')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('custom_effect_item_0x0B000777')),
+          findsOneWidget,
+        );
+        expect(find.text('SHMR PLT'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('custom_effect_zic_badge_0x0B000777')),
+            matching: find.text('ZIC'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          EffectCatalogRegistry.getDefinition(
+            DeviceFamily.zoomMs50gPlus,
+            '0x0B000777',
+          ).origin,
+          equals(EffectOrigin.custom),
+        );
+      },
+    );
+  });
+}
+

@@ -4,7 +4,7 @@ import 'package:signal_chain_flutter/models/device_family.dart';
 
 void main() {
   group('HglArchiveTarget', () {
-    test('defines all five preset Zoom MS+ archive targets with exact directories', () {
+    test('defines refined Zoom MS+ archive presets with MS-200D+ and without MS-90LP+', () {
       expect(HglArchiveTarget.defaultBaseUrl,
           equals('https://www.zoom.co.jp/archive/GUITAR_LAB/'));
 
@@ -15,9 +15,10 @@ void main() {
         'MS-60B+': 'HGL_for_MS60B_Plus',
         'MS-50G+': 'HGL_for_MS50G_Plus',
         'MS-70CDR+': 'HGL_for_MS70CDR_Plus',
+        'MS-200D+': 'HGL_for_MS200D_Plus',
         'MS-80IR+': 'HGL_for_MS80IR_Plus',
-        'MS-90LP+': 'HGL_for_MS90LP_Plus',
       }));
+      expect(byDisplay.containsKey('MS-90LP+'), isFalse);
 
       expect(
         HglArchiveTarget.fromDeviceFamily(DeviceFamily.zoomMs60bPlus),
@@ -32,6 +33,10 @@ void main() {
         equals(HglArchiveTarget.ms70cdrPlus),
       );
       expect(
+        HglArchiveTarget.fromDeviceFamily(DeviceFamily.zoomMs200dPlus),
+        equals(HglArchiveTarget.ms200dPlus),
+      );
+      expect(
         HglArchiveTarget.fromDeviceFamily(DeviceFamily.line6BassPodPro),
         isNull,
       );
@@ -41,9 +46,11 @@ void main() {
         equals(HglArchiveTarget.ms80irPlus),
       );
       expect(
-        HglArchiveTarget.fromName('HGL_for_MS90LP_Plus'),
-        equals(HglArchiveTarget.ms90lpPlus),
+        HglArchiveTarget.fromName('HGL_for_MS200D_Plus'),
+        equals(HglArchiveTarget.ms200dPlus),
       );
+      expect(HglArchiveTarget.fromName('MS-90LP+'), isNull);
+      expect(HglArchiveTarget.fromName('HGL_for_MS90LP_Plus'), isNull);
     });
 
     test('builds archive URIs cleanly with default and injectable base URLs (with or without trailing slash)', () {
@@ -219,9 +226,147 @@ EMPTY_CAT.ZIP,,1.30,Clean Boost,trailing_1,trailing_2
       expect(entries[1].extraColumns, equals(['EF567890', 'EXTRA_COL']));
     });
 
+    test('parses realistic Zoom HGL_AllZDL.lst JSON with nested arrays, fileName, version, type, and full URLs', () {
+      const jsonCatalog = '''
+\uFEFF{
+  "modelId": "0x27",
+  "modelName": "MS-60B+",
+  "url": "http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/",
+  "catalog": {
+    "effects": [
+      {
+        "fileName": "COMP.zip",
+        "name": "160 Comp",
+        "version": "1.00",
+        "type": "DYNAMICS",
+        "url": "http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip"
+      },
+      {
+        "url": "http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/SHMR_PLT.ZIP?v=2",
+        "displayName": "Shimmer Plate",
+        "version": "1.10",
+        "group": "REVERB"
+      },
+      {
+        "fileName": "comp.ZIP",
+        "name": "Duplicate Comp",
+        "version": "1.00",
+        "type": "DYNAMICS"
+      },
+      {
+        "fileName": "AMP_CAB.zir",
+        "name": "Unsupported IR",
+        "version": "1.00",
+        "type": "AMP"
+      },
+      {
+        "fileName": "../EVIL.zip",
+        "name": "Traversal Attempt"
+      }
+    ],
+    "bonus": [
+      {
+        "zipFileName": "OCT_FUZZ.zd2",
+        "title": "Octave Fuzz",
+        "version": 1.2,
+        "category": "DRIVE"
+      }
+    ]
+  }
+}
+''';
+
+      final entries = HglCatalogParser.parseLines(jsonCatalog);
+      expect(entries.length, equals(3));
+
+      expect(entries[0].stem, equals('COMP'));
+      expect(entries[0].zipFileName, equals('COMP.zip'));
+      expect(entries[0].zd2FileName, equals('COMP.ZD2'));
+      expect(entries[0].displayName, equals('160 Comp'));
+      expect(entries[0].version, equals('1.00'));
+      expect(entries[0].category, equals('DYNAMICS'));
+
+      expect(entries[1].stem, equals('SHMR_PLT'));
+      expect(entries[1].zipFileName, equals('SHMR_PLT.ZIP'));
+      expect(entries[1].displayName, equals('Shimmer Plate'));
+      expect(entries[1].version, equals('1.10'));
+      expect(entries[1].category, equals('REVERB'));
+
+      expect(entries[2].stem, equals('OCT_FUZZ'));
+      expect(entries[2].zipFileName, equals('OCT_FUZZ.ZIP'));
+      expect(entries[2].displayName, equals('Octave Fuzz'));
+      expect(entries[2].version, equals('1.2'));
+      expect(entries[2].category, equals('DRIVE'));
+    });
+
+    test('parses top-level JSON array supporting filename, zip, file, and url keys', () {
+      const jsonArray = '''
+[
+  {"filename": "BASS_DRV.ZIP", "version": "1.05", "type": "DRIVE"},
+  {"zip": "TAPE_DLY.zip", "name": "Tape Delay", "group": "DELAY"},
+  {"file": "ZDLF/HALL_RVB.ZD2", "title": "Studio Hall", "category": "REVERB"},
+  {"url": "https://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS200D_Plus/ZDLF/GOLD_DRV.zip", "displayName": "Gold Drive"}
+]
+''';
+
+      final entries = HglCatalogParser.parseLines(jsonArray);
+      expect(entries.length, equals(4));
+
+      expect(entries[0].stem, equals('BASS_DRV'));
+      expect(entries[0].zipFileName, equals('BASS_DRV.ZIP'));
+      expect(entries[0].displayName, isNull);
+      expect(entries[0].label, equals('BASS_DRV'));
+      expect(entries[0].version, equals('1.05'));
+      expect(entries[0].category, equals('DRIVE'));
+
+      expect(entries[1].stem, equals('TAPE_DLY'));
+      expect(entries[1].zipFileName, equals('TAPE_DLY.zip'));
+      expect(entries[1].displayName, equals('Tape Delay'));
+      expect(entries[1].category, equals('DELAY'));
+
+      expect(entries[2].stem, equals('HALL_RVB'));
+      expect(entries[2].zipFileName, equals('HALL_RVB.ZIP'));
+      expect(entries[2].displayName, equals('Studio Hall'));
+      expect(entries[2].category, equals('REVERB'));
+
+      expect(entries[3].stem, equals('GOLD_DRV'));
+      expect(entries[3].zipFileName, equals('GOLD_DRV.zip'));
+      expect(entries[3].displayName, equals('Gold Drive'));
+    });
+
+    test('throws descriptive HglArchiveException on malformed JSON without falling back to line parser', () {
+      final sourceUri = HglArchiveTarget.ms60bPlus.catalogIndexUri();
+
+      expect(
+        () => HglCatalogParser.parseLines(
+          '{"modelId": "0x27", "list": [{"fileName": "COMP.zip"',
+          sourceUri: sourceUri,
+        ),
+        throwsA(
+          isA<HglArchiveException>()
+              .having((e) => e.kind, 'kind', HglArchiveErrorKind.invalidCatalog)
+              .having((e) => e.uri, 'uri', sourceUri)
+              .having((e) => e.message, 'message', contains('JSON')),
+        ),
+      );
+
+      expect(
+        () => HglCatalogParser.parseLines('\uFEFF  [{"fileName": broken}]'),
+        throwsA(
+          isA<HglArchiveException>().having(
+            (e) => e.kind,
+            'kind',
+            HglArchiveErrorKind.invalidCatalog,
+          ),
+        ),
+      );
+    });
+
     test('skips unsafe path traversal rows and empty input safely', () {
       expect(HglCatalogParser.parseLines(''), isEmpty);
       expect(HglCatalogParser.parseLines('  \r\n# only comments\n// none\n'), isEmpty);
+      expect(HglCatalogParser.parseLines('{}'), isEmpty);
+      expect(HglCatalogParser.parseLines('[]'), isEmpty);
 
       const content = '../EVIL.ZIP\nSAFE_FX.ZIP\n..\\BAD.ZIP\n';
       final entries = HglCatalogParser.parseLines(content);

@@ -11,47 +11,7 @@ import '../storage/file_system_custom_effect_repository.dart';
 import '../zd2/zd2_parser.dart';
 import 'hgl_catalog.dart';
 
-/// Structured error categories surfaced by [HglArchiveClient].
-enum HglArchiveErrorKind {
-  /// DNS failure, socket error, TLS error, or connection/request timeout.
-  networkUnreachable,
-
-  /// Remote server returned an unexpected non-200 HTTP status code.
-  httpError,
-
-  /// Downloaded `.ZIP` archive is corrupt, truncated, or missing expected files.
-  corruptZip,
-
-  /// Extracted `.ZD2` binary failed [Zd2Parser] validation.
-  invalidZd2,
-
-  /// Failed to persist validated effect files into local custom-effects storage.
-  storageError,
-}
-
-/// Typed exception thrown by [HglArchiveClient] and [HglHttpTransport].
-class HglArchiveException implements Exception {
-  final HglArchiveErrorKind kind;
-  final String message;
-  final Uri? uri;
-  final int? statusCode;
-  final Object? cause;
-
-  const HglArchiveException({
-    required this.kind,
-    required this.message,
-    this.uri,
-    this.statusCode,
-    this.cause,
-  });
-
-  @override
-  String toString() {
-    final statusPart = statusCode != null ? ' (HTTP $statusCode)' : '';
-    final uriPart = uri != null ? ' [$uri]' : '';
-    return 'HglArchiveException.${kind.name}$statusPart: $message$uriPart';
-  }
-}
+export 'hgl_catalog.dart' show HglArchiveErrorKind, HglArchiveException;
 
 /// Immutable HTTP response returned by [HglHttpTransport.get].
 class HglHttpResponse {
@@ -428,7 +388,7 @@ class HglArchiveClient {
 
     final response = await _getRequired(uri);
     final rawText = utf8.decode(response.bodyBytes, allowMalformed: true);
-    final entries = HglCatalogParser.parseLines(rawText);
+    final entries = HglCatalogParser.parseLines(rawText, sourceUri: uri);
 
     diagnosticsLog?.info(
       logCategory,

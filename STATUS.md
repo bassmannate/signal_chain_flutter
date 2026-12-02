@@ -1,12 +1,48 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.5.0` Milestone 1 Completed — Pure-Dart Zoom Handy Guitar Lab Archive Client (`lib/core/archive/`)  
-**Active Milestone:** `v1.5.0` Milestone 1 Completed *(Version held at `1.4.0+5`)*  
+**Current Status:** `v1.5.0` Milestone 2.1 Completed — Live `HGL_AllZDL.lst` JSON Parser & Pedal Preset Target Refinements (`lib/core/archive/hgl_catalog.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`)  
+**Active Milestone:** `v1.5.0` Ready to Cut *(Version held at `1.4.0+5`)*  
 **Last Updated:** 2026-12-01
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 `v1.5.0` Milestone 2.1 — Live `HGL_AllZDL.lst` JSON Parsing & Pedal Preset Targets Fix
+*Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only)*
+- [x] **JSON `HGL_AllZDL.lst` Catalog Parser (`lib/core/archive/hgl_catalog.dart`, `lib/core/archive/hgl_archive_client.dart`):**
+  * Updated `HglCatalogParser.parseLines` to detect JSON payloads (`{` or `[` after BOM/whitespace trimming), decode via `dart:convert` (`jsonDecode`), and recursively traverse nested maps/lists to extract effect objects.
+  * Matched effect file keys (`fileName`, `filename`, `zipFileName`, `zip`, `file`, `url`) whose basename ends with `.zip` or `.zd2` (case-insensitive) across bare filenames and full `zoom.co.jp` URLs, extracting clean stems, preserving archive zip filenames, deduplicating case-insensitively, ignoring `.zir` / non-archive files, and populating sibling metadata (`name`/`title`/`displayName`, `version`, `category`/`group`/`type`).
+  * Added `HglArchiveErrorKind.invalidCatalog` and threw descriptive `HglArchiveException` on malformed JSON instead of falling through to the plain-text / CSV / TSV line parser (retained strictly for non-JSON inputs).
+- [x] **Refined Pedal Archive Presets & `MS-80IR+` Note (`lib/core/archive/hgl_catalog.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`):**
+  * Removed `MS-90LP+` (`HGL_for_MS90LP_Plus`) since the dedicated looper does not host swappable `.ZD2` stompbox effects.
+  * Added `MS-200D+` (`HGL_for_MS200D_Plus`, linked to `DeviceFamily.zoomMs200dPlus`) alongside `MS-60B+`, `MS-50G+`, `MS-70CDR+`, and `MS-80IR+`.
+  * Added a subtle info banner (`hgl_ms80ir_helper_note`) in `HglArchiveBrowserDialog` when `MS-80IR+` is selected clarifying that amp/cab models require `.ZIR` files (not yet supported) while its delays, reverbs, and EQs work as standard `.ZD2` effects.
+- [x] **Automated Verification:**
+  * Updated `test/core/archive/hgl_catalog_test.dart`, `test/core/archive/hgl_archive_client_test.dart`, and `test/features/editor/hgl_archive_browser_dialog_test.dart` with realistic Zoom JSON fixtures (`modelId`, `modelName`, nested effect arrays, full URLs), malformed-JSON `invalidCatalog` error handling & Retry recovery, `MS-200D+` support, `MS-80IR+` helper note, and `MS-90LP+` removal.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **627 passing tests** (0 failures).
+
+---
+
+### 🟢 `v1.5.0` Milestone 2 — Zoom Handy Guitar Lab Archive Browser UI
+*Status:* **Completed** *(Zero external `pub.dev` packages — Flutter SDK + `dart:io` only)*
+- [x] **Entry Point & Offline-Testable Dialog Integration (`lib/features/editor/hgl_archive_browser_dialog.dart`, `lib/features/editor/custom_effects_dialog.dart`):**
+  * Added **Browse Zoom Archive** (`custom_effects_browse_archive_button`) alongside the existing Local Library import controls in `CustomEffectsDialog`.
+  * Wired injectable `HglArchiveClient` and `CustomEffectRepository` overrides across both `CustomEffectsDialog` and `HglArchiveBrowserDialog` for 100% offline deterministic widget testing without live network calls.
+- [x] **Pedal Model Selector, Search, Filters & Error Recovery:**
+  * Added selectable pedal archive presets covering all 5 `HglArchiveTarget` endpoints (`MS-60B+`, `MS-50G+`, `MS-70CDR+`, `MS-80IR+`, `MS-90LP+`), automatically defaulting to the connected pedal family when matched or `MS-60B+` otherwise.
+  * Added instant case-insensitive search across `stem` and `displayName`, cache status filter chips (`All`, `Available`, `Cached`), manual catalog refresh (`hgl_refresh_catalog_button`), and loading + retryable error states for `HglArchiveException` (`networkUnreachable`, `httpError`, etc.).
+- [x] **Cache/Icon Badges, Single Download & Multi-Select Batch Download:**
+  * Surfaced per-entry local cache badges (`Cached` vs `Available` via `HglArchiveClient.getCachedEffectStatus` / `getCachedStems`) and companion icon pairing indicators (`ZIC Paired` vs `No ZIC`).
+  * Implemented one-click **Download** / **Re-download** with per-row progress spinners plus multi-select checkboxes and **Download Selected (N)** sequential batch downloading (`Downloading X of N...`), isolating per-item errors without aborting remaining downloads.
+  * Registered downloaded `.ZD2` definitions into `EffectCatalogRegistry` and triggered immediate `CustomEffectsDialog` refresh (`onEffectsDownloaded` + post-dialog reload) so newly cached `.ZD2` + `.ZIC` pairs appear right away in the local custom-effects library.
+- [x] **Automated Verification:**
+  * Added 6 widget tests in `test/features/editor/hgl_archive_browser_dialog_test.dart` covering model defaults & switching, search & status filtering, `Cached`/`ZIC Paired`/`No ZIC`/`Available` badges, single download with spinner & temp-dir persistence, multi-select batch download with partial error recovery, `networkUnreachable`/`httpError` retry, and parent `CustomEffectsDialog` refresh.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **623 passing tests** (0 failures).
+
+---
 
 ### 🟢 `v1.5.0` Milestone 1 — Pure-Dart Zoom Handy Guitar Lab Archive Client
 *Status:* **Completed** *(Zero external `pub.dev` packages — `dart:io` only; zero proprietary Zoom binaries bundled)*
