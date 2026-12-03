@@ -418,8 +418,11 @@ class HglArchiveClient {
     );
   }
 
-  /// Downloads `<MODEL_DIR>/ZDLF/<STEM>.ZIP`, extracts and validates `<STEM>.ZD2`
-  /// via [SimpleZipReader] and [Zd2Parser] before touching disk, probes
+  /// Downloads `<MODEL_DIR>/ZDLF/<zipFileName>` (preferring `entry.sourceUrl`
+  /// when it points to the same archive host/path, otherwise `entry.zipFileName`,
+  /// and automatically retrying the opposite `.zip` <-> `.ZIP` extension case on
+  /// HTTP 404), extracts and validates `<STEM>.ZD2` via [SimpleZipReader] and
+  /// [Zd2Parser] before touching disk, probes
   /// `<MODEL_DIR>/EffectIcon/ZIC/<STEM>.zip` (falling back to `.ZIP` on HTTP 404,
   /// treating 404 on both as non-fatal), and saves auto-paired files into
   /// [customEffectRepository].
@@ -428,15 +431,18 @@ class HglArchiveClient {
     required HglCatalogEntry entry,
   }) async {
     final stem = entry.stem.trim();
-    final zd2ArchiveUri = target.zd2ZipUri(stem, baseUri: baseUri);
+    final primaryZd2ArchiveUri = _resolvePreferredZd2Uri(target, entry);
 
     diagnosticsLog?.info(
       logCategory,
-      'Downloading ${target.displayName} effect "$stem" from $zd2ArchiveUri',
+      'Downloading ${target.displayName} effect "$stem" from $primaryZd2ArchiveUri',
     );
 
-    // 1. Download <MODEL_DIR>/ZDLF/<STEM>.ZIP and extract <STEM>.ZD2.
-    final zd2ZipResponse = await _getRequired(zd2ArchiveUri);
+    // 1. Download <MODEL_DIR>/ZDLF/<zipFileName> (retrying opposite .zip/.ZIP
+    //    casing on HTTP 404) and extract <STEM>.ZD2.
+    final zd2Fetch = await _getZd2ArchiveWithCaseFallback(primaryZd2ArchiveUri);
+    final zd2ArchiveUri = zd2Fetch.resolvedUri;
+    final zd2ZipResponse = zd2Fetch.response;
     final extractedZd2Files = _extractZipOrThrow(
       zd2ZipResponse.bodyBytes,
       zd2ArchiveUri,
@@ -628,18 +634,106 @@ class HglArchiveClient {
   Future<HglHttpResponse> _getRequired(Uri uri) async {
     final response = await _getRaw(uri);
     if (response.statusCode != HttpStatus.ok) {
-      final reason = (response.reasonPhrase != null &&
-              response.reasonPhrase!.trim().isNotEmpty)
-          ? ' ${response.reasonPhrase!.trim()}'
-          : '';
-      throw HglArchiveException(
-        kind: HglArchiveErrorKind.httpError,
-        message: 'Server returned HTTP ${response.statusCode}$reason.',
-        uri: uri,
-        statusCode: response.statusCode,
-      );
+      throw _buildHttpErrorException(uri, response);
     }
     return response;
+  }
+
+  /// Resolves the preferred `ZDLF/` archive URI for [entry], preferring
+  /// `entry.sourceUrl` when it targets the same archive host and base path,
+  /// otherwise preserving `entry.zipFileName` under `<MODEL_DIR>/ZDLF/`.
+  Uri _resolvePreferredZd2Uri(HglArchiveTarget target, HglCatalogEntry entry) {
+    final sourceUrl = entry.sourceUrl;
+    if (sourceUrl != null && _isSameArchiveHostAndPath(sourceUrl, baseUri)) {
+      final lowerPath = sourceUrl.path.toLowerCase();
+      if (lowerPath.endsWith('.zip') &&
+          !sourceUrl.pathSegments.any((s) => s == '..') &&
+          !lowerPath.contains('%2e%2e')) {
+        final useBaseScheme = !sourceUrl.hasPort && !baseUri.hasPort;
+        return sourceUrl.replace(
+          scheme: useBaseScheme ? baseUri.scheme : sourceUrl.scheme,
+        );
+      }
+    }
+
+    final trimmedZipName = entry.zipFileName.trim();
+    if (trimmedZipName.isNotEmpty &&
+        trimmedZipName.toLowerCase().endsWith('.zip') &&
+        !trimmedZipName.contains('/') &&
+        !trimmedZipName.contains('\\') &&
+        !trimmedZipName.contains('..')) {
+      return target.zd2ZipUriForFileName(trimmedZipName, baseUri: baseUri);
+    }
+
+    return target.zd2ZipUri(entry.stem.trim(), baseUri: baseUri);
+  }
+
+  static bool _isSameArchiveHostAndPath(Uri candidate, Uri rootBase) {
+    final scheme = candidate.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return false;
+    if (candidate.host.isEmpty || rootBase.host.isEmpty) return false;
+    if (candidate.host.toLowerCase() != rootBase.host.toLowerCase()) {
+      return false;
+    }
+    final portsCompatible =
+        candidate.port == rootBase.port ||
+        (!candidate.hasPort && !rootBase.hasPort);
+    if (!portsCompatible) return false;
+
+    final normalizedBasePath = rootBase.path.endsWith('/')
+        ? rootBase.path
+        : '${rootBase.path}/';
+    return candidate.path.startsWith(normalizedBasePath);
+  }
+
+  static Uri? _oppositeZipExtensionCaseUri(Uri uri) {
+    final path = uri.path;
+    if (path.length < 4) return null;
+    final ext = path.substring(path.length - 4);
+    if (ext.toLowerCase() != '.zip') return null;
+    final toggledExt = ext == '.ZIP' ? '.zip' : '.ZIP';
+    return uri.replace(path: '${path.substring(0, path.length - 4)}$toggledExt');
+  }
+
+  Future<({HglHttpResponse response, Uri resolvedUri})>
+  _getZd2ArchiveWithCaseFallback(Uri primaryUri) async {
+    final primaryResp = await _getRaw(primaryUri);
+    if (primaryResp.statusCode == HttpStatus.ok) {
+      return (response: primaryResp, resolvedUri: primaryUri);
+    }
+
+    if (primaryResp.statusCode == HttpStatus.notFound) {
+      final fallbackUri = _oppositeZipExtensionCaseUri(primaryUri);
+      if (fallbackUri != null && fallbackUri != primaryUri) {
+        diagnosticsLog?.info(
+          logCategory,
+          'Effect archive "$primaryUri" returned 404; retrying "$fallbackUri".',
+        );
+        final fallbackResp = await _getRaw(fallbackUri);
+        if (fallbackResp.statusCode == HttpStatus.ok) {
+          return (response: fallbackResp, resolvedUri: fallbackUri);
+        }
+        throw _buildHttpErrorException(fallbackUri, fallbackResp);
+      }
+    }
+
+    throw _buildHttpErrorException(primaryUri, primaryResp);
+  }
+
+  static HglArchiveException _buildHttpErrorException(
+    Uri uri,
+    HglHttpResponse response,
+  ) {
+    final reason = (response.reasonPhrase != null &&
+            response.reasonPhrase!.trim().isNotEmpty)
+        ? ' ${response.reasonPhrase!.trim()}'
+        : '';
+    return HglArchiveException(
+      kind: HglArchiveErrorKind.httpError,
+      message: 'Server returned HTTP ${response.statusCode}$reason.',
+      uri: uri,
+      statusCode: response.statusCode,
+    );
   }
 
   Future<HglHttpResponse> _getRaw(Uri uri) async {

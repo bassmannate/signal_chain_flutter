@@ -285,12 +285,28 @@ EMPTY_CAT.ZIP,,1.30,Clean Boost,trailing_1,trailing_2
       expect(entries[0].displayName, equals('160 Comp'));
       expect(entries[0].version, equals('1.00'));
       expect(entries[0].category, equals('DYNAMICS'));
+      expect(
+        entries[0].sourceUrl,
+        equals(
+          Uri.parse(
+            'http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip',
+          ),
+        ),
+      );
 
       expect(entries[1].stem, equals('SHMR_PLT'));
       expect(entries[1].zipFileName, equals('SHMR_PLT.ZIP'));
       expect(entries[1].displayName, equals('Shimmer Plate'));
       expect(entries[1].version, equals('1.10'));
       expect(entries[1].category, equals('REVERB'));
+      expect(
+        entries[1].sourceUrl,
+        equals(
+          Uri.parse(
+            'http://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/SHMR_PLT.ZIP?v=2',
+          ),
+        ),
+      );
 
       expect(entries[2].stem, equals('OCT_FUZZ'));
       expect(entries[2].zipFileName, equals('OCT_FUZZ.ZIP'));
@@ -334,7 +350,102 @@ EMPTY_CAT.ZIP,,1.30,Clean Boost,trailing_1,trailing_2
       expect(entries[3].displayName, equals('Gold Drive'));
     });
 
-    test('throws descriptive HglArchiveException on malformed JSON without falling back to line parser', () {
+    test('parses relaxed JSON catalogs with trailing commas, // and /* */ comments, raw string control chars, and trailing NUL bytes', () {
+      const relaxedJson =
+          '\uFEFF// Leading comment before JSON payload\r\n'
+          '/* Multi-line\n'
+          '   block comment */\n'
+          '{\n'
+          '  "modelId": "0x27", // inline comment\n'
+          '  "effects": [\n'
+          '    {\n'
+          '      "fileName": "COMP.zip",\n'
+          '      "name": "160\tComp /* literal */, }", // trailing comma before }\n'
+          '      "version": "1.00",\n'
+          '      "type": "DYNAMICS",\n'
+          '      "url": "https://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip",\n'
+          '    }, /* block comment between items */\n'
+          '    {\n'
+          '      "fileName": "SHMR_PLT.ZIP",\n'
+          '      "displayName": "Shimmer\nPlate\rReverb",\n'
+          '      "version": "1.10",\n'
+          '      "group": "REVERB", // comment after trailing comma\n'
+          '    },\n'
+          '  ],\n'
+          '}\r\n\u0000\u0000\u0000';
+
+      final entries = HglCatalogParser.parseLines(relaxedJson);
+      expect(entries.length, equals(2));
+
+      expect(entries[0].stem, equals('COMP'));
+      expect(entries[0].zipFileName, equals('COMP.zip'));
+      expect(entries[0].displayName, equals('160\tComp /* literal */, }'));
+      expect(entries[0].version, equals('1.00'));
+      expect(entries[0].category, equals('DYNAMICS'));
+      expect(
+        entries[0].sourceUrl,
+        equals(
+          Uri.parse(
+            'https://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip',
+          ),
+        ),
+      );
+
+      expect(entries[1].stem, equals('SHMR_PLT'));
+      expect(entries[1].zipFileName, equals('SHMR_PLT.ZIP'));
+      expect(entries[1].displayName, equals('Shimmer\nPlate\rReverb'));
+      expect(entries[1].version, equals('1.10'));
+      expect(entries[1].category, equals('REVERB'));
+    });
+
+    test('falls back to { ... } object-block scanner when jsonDecode still fails on partially malformed JSON', () {
+      const partiallyBrokenJson = '''
+{
+  brokenHeader: ???,
+  "effects": [
+    {
+      "fileName": "COMP.zip",
+      "name": "160 Comp",
+      "version": "1.00",
+      "type": "DYNAMICS"
+    },
+    {
+      "url": "https://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/TAPE_DLY.ZIP",
+      "displayName": "Tape Delay",
+      "version": 1.2,
+      "category": "DELAY",
+      "meta": {"name": "Should Not Override"},
+      brokenProp: @@@
+    }
+  ]
+}
+''';
+
+      final entries = HglCatalogParser.parseLines(partiallyBrokenJson);
+      expect(entries.length, equals(2));
+
+      expect(entries[0].stem, equals('COMP'));
+      expect(entries[0].zipFileName, equals('COMP.zip'));
+      expect(entries[0].displayName, equals('160 Comp'));
+      expect(entries[0].version, equals('1.00'));
+      expect(entries[0].category, equals('DYNAMICS'));
+
+      expect(entries[1].stem, equals('TAPE_DLY'));
+      expect(entries[1].zipFileName, equals('TAPE_DLY.ZIP'));
+      expect(entries[1].displayName, equals('Tape Delay'));
+      expect(entries[1].version, equals('1.2'));
+      expect(entries[1].category, equals('DELAY'));
+      expect(
+        entries[1].sourceUrl,
+        equals(
+          Uri.parse(
+            'https://www.zoom.co.jp/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/TAPE_DLY.ZIP',
+          ),
+        ),
+      );
+    });
+
+    test('throws descriptive HglArchiveException with offset and sanitized snippet on truly corrupt JSON', () {
       final sourceUri = HglArchiveTarget.ms60bPlus.catalogIndexUri();
 
       expect(
@@ -346,18 +457,23 @@ EMPTY_CAT.ZIP,,1.30,Clean Boost,trailing_1,trailing_2
           isA<HglArchiveException>()
               .having((e) => e.kind, 'kind', HglArchiveErrorKind.invalidCatalog)
               .having((e) => e.uri, 'uri', sourceUri)
-              .having((e) => e.message, 'message', contains('JSON')),
+              .having((e) => e.message, 'message', contains('JSON'))
+              .having((e) => e.message, 'message', contains('offset'))
+              .having((e) => e.message, 'message', contains('near "')),
         ),
       );
 
       expect(
-        () => HglCatalogParser.parseLines('\uFEFF  [{"fileName": broken}]'),
+        () => HglCatalogParser.parseLines(
+          '\uFEFF  [{"fileName": broken\t\n}]',
+          sourceUri: sourceUri,
+        ),
         throwsA(
-          isA<HglArchiveException>().having(
-            (e) => e.kind,
-            'kind',
-            HglArchiveErrorKind.invalidCatalog,
-          ),
+          isA<HglArchiveException>()
+              .having((e) => e.kind, 'kind', HglArchiveErrorKind.invalidCatalog)
+              .having((e) => e.message, 'message', contains('offset'))
+              .having((e) => e.message, 'message', contains('broken'))
+              .having((e) => e.message, 'message', isNot(contains('\n'))),
         ),
       );
     });

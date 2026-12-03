@@ -551,12 +551,199 @@ void main() {
         throwsA(
           isA<HglArchiveException>()
               .having((e) => e.kind, 'kind', HglArchiveErrorKind.invalidCatalog)
+              .having((e) => e.message, 'message', contains('offset'))
               .having(
                 (e) => e.uri?.path,
                 'uri.path',
                 endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst'),
               ),
         ),
+      );
+    });
+
+    test('decodes relaxed JSON catalogs containing stray non-UTF-8 bytes and trailing NUL bytes', () async {
+      // Combine relaxed JSON (comments + trailing commas + trailing NULs) with
+      // invalid UTF-8 bytes (0xFF, 0xFE) inside a metadata field.
+      final rawBytes = BytesBuilder()
+        ..add(utf8.encode('{\n  // Zoom live catalog\n  "modelName": "MS-60B+ '))
+        ..add([0xFF, 0xFE])
+        ..add(
+          utf8.encode(
+            '",\n'
+            '  "effects": [\n'
+            '    {\n'
+            '      "fileName": "COMP.zip",\n'
+            '      "name": "160 Comp",\n'
+            '      "type": "DYNAMICS",\n'
+            '    },\n'
+            '  ],\n'
+            '}\r\n',
+          ),
+        )
+        ..add([0x00, 0x00]);
+
+      final client = HglArchiveClient(
+        baseUri: testBaseUri,
+        transport: MockHglHttpTransport(
+          (_) => HglHttpResponse(statusCode: 200, bodyBytes: rawBytes.toBytes()),
+        ),
+        customEffectRepository: InMemoryCustomEffectRepository(),
+      );
+
+      final catalog = await client.fetchCatalog(HglArchiveTarget.ms60bPlus);
+      expect(catalog.entries.length, equals(1));
+      expect(catalog.entries.single.stem, equals('COMP'));
+      expect(catalog.entries.single.zipFileName, equals('COMP.zip'));
+      expect(catalog.entries.single.displayName, equals('160 Comp'));
+    });
+
+    test('retries ZDLF/ .zip <-> .ZIP opposite casing on HTTP 404 and respects same-host sourceUrl', () async {
+      final compZd2 = buildValidSyntheticZd2(
+        effectId: 0x01000222,
+        name: '160 COMP',
+        groupByte: 0x01,
+        groupName: 'DYNAMICS',
+      );
+      final compZip = SimpleZipReader.buildZip({'COMP.ZD2': compZd2});
+
+      // Case 1: Entry has lowercase zipFileName ('COMP.zip') -> 404 -> retries 'COMP.ZIP'
+      final lowerToUpperTransport = MockHglHttpTransport((uri) {
+        if (uri.path.endsWith('/HGL_for_MS60B_Plus/ZDLF/COMP.zip')) {
+          return HglHttpResponse(
+            statusCode: 404,
+            bodyBytes: Uint8List(0),
+            reasonPhrase: 'Not Found',
+          );
+        }
+        if (uri.path.endsWith('/HGL_for_MS60B_Plus/ZDLF/COMP.ZIP')) {
+          return HglHttpResponse(statusCode: 200, bodyBytes: compZip);
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final lowerToUpperClient = HglArchiveClient(
+        baseUri: testBaseUri,
+        transport: lowerToUpperTransport,
+        customEffectRepository: InMemoryCustomEffectRepository(),
+      );
+
+      final res1 = await lowerToUpperClient.downloadEffect(
+        target: HglArchiveTarget.ms60bPlus,
+        entry: const HglCatalogEntry(
+          stem: 'COMP',
+          zipFileName: 'COMP.zip',
+          displayName: '160 Comp',
+        ),
+      );
+
+      expect(res1.parsedEffect.name, equals('160 COMP'));
+      expect(
+        res1.zd2ArchiveUri.path,
+        equals('/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.ZIP'),
+      );
+      expect(
+        lowerToUpperTransport.requestedUris.take(2).map((u) => u.path).toList(),
+        equals([
+          '/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip',
+          '/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.ZIP',
+        ]),
+      );
+
+      // Case 2: Entry has uppercase zipFileName ('COMP.ZIP') -> 404 -> retries 'COMP.zip'
+      final upperToLowerTransport = MockHglHttpTransport((uri) {
+        if (uri.path.endsWith('/HGL_for_MS60B_Plus/ZDLF/COMP.ZIP')) {
+          return HglHttpResponse(
+            statusCode: 404,
+            bodyBytes: Uint8List(0),
+            reasonPhrase: 'Not Found',
+          );
+        }
+        if (uri.path.endsWith('/HGL_for_MS60B_Plus/ZDLF/COMP.zip')) {
+          return HglHttpResponse(statusCode: 200, bodyBytes: compZip);
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final upperToLowerClient = HglArchiveClient(
+        baseUri: testBaseUri,
+        transport: upperToLowerTransport,
+        customEffectRepository: InMemoryCustomEffectRepository(),
+      );
+
+      final res2 = await upperToLowerClient.downloadEffect(
+        target: HglArchiveTarget.ms60bPlus,
+        entry: const HglCatalogEntry(
+          stem: 'COMP',
+          zipFileName: 'COMP.ZIP',
+        ),
+      );
+
+      expect(
+        res2.zd2ArchiveUri.path,
+        equals('/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip'),
+      );
+      expect(
+        upperToLowerTransport.requestedUris.take(2).map((u) => u.path).toList(),
+        equals([
+          '/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.ZIP',
+          '/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip',
+        ]),
+      );
+
+      // Case 3: Same-host sourceUrl (even with http -> https upgrade) is preferred,
+      // while external-host sourceUrl is ignored in favor of baseUri + zipFileName.
+      final sameHostTransport = MockHglHttpTransport((uri) {
+        if (uri.path == '/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/ALT/COMP.zip') {
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        }
+        if (uri.path == '/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/ALT/COMP.ZIP') {
+          return HglHttpResponse(statusCode: 200, bodyBytes: compZip);
+        }
+        if (uri.path == '/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip') {
+          return HglHttpResponse(statusCode: 200, bodyBytes: compZip);
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final sameHostClient = HglArchiveClient(
+        baseUri: testBaseUri,
+        transport: sameHostTransport,
+        customEffectRepository: InMemoryCustomEffectRepository(),
+      );
+
+      final res3 = await sameHostClient.downloadEffect(
+        target: HglArchiveTarget.ms60bPlus,
+        entry: HglCatalogEntry(
+          stem: 'COMP',
+          zipFileName: 'COMP.ZIP',
+          sourceUrl: Uri.parse(
+            'http://example.test/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/ALT/COMP.zip',
+          ),
+        ),
+      );
+      expect(res3.zd2ArchiveUri.scheme, equals('https'));
+      expect(
+        res3.zd2ArchiveUri.path,
+        equals('/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/ALT/COMP.ZIP'),
+      );
+
+      // External host sourceUrl must NOT be requested; falls back to baseUri + zipFileName.
+      final res4 = await sameHostClient.downloadEffect(
+        target: HglArchiveTarget.ms60bPlus,
+        entry: HglCatalogEntry(
+          stem: 'COMP',
+          zipFileName: 'COMP.zip',
+          sourceUrl: Uri.parse('https://untrusted.other/ZDLF/COMP.zip'),
+        ),
+      );
+      expect(res4.zd2ArchiveUri.host, equals('example.test'));
+      expect(
+        res4.zd2ArchiveUri.path,
+        equals('/archive/GUITAR_LAB/HGL_for_MS60B_Plus/ZDLF/COMP.zip'),
+      );
+      expect(
+        sameHostTransport.requestedUris.any((u) => u.host == 'untrusted.other'),
+        isFalse,
       );
     });
 

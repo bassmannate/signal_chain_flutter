@@ -178,6 +178,21 @@ class HglArchiveTarget {
     return root.resolve('$directoryName/$zd2ArchiveSubdir/$cleanStem.ZIP');
   }
 
+  /// Returns `<base>/<MODEL_DIR>/ZDLF/<STEM>.zip`.
+  Uri zd2ZipLowerUri(String stem, {Uri? baseUri}) {
+    final cleanStem = _validatePathSegmentStem(stem);
+    final root = normalizeBaseUri(baseUri ?? defaultBaseUri);
+    return root.resolve('$directoryName/$zd2ArchiveSubdir/$cleanStem.zip');
+  }
+
+  /// Returns `<base>/<MODEL_DIR>/ZDLF/<fileName>` preserving the archive
+  /// filename casing (e.g., `COMP.zip` or `COMP.ZIP`).
+  Uri zd2ZipUriForFileName(String fileName, {Uri? baseUri}) {
+    final cleanName = _validatePathSegmentStem(fileName);
+    final root = normalizeBaseUri(baseUri ?? defaultBaseUri);
+    return root.resolve('$directoryName/$zd2ArchiveSubdir/$cleanName');
+  }
+
   /// Returns `<base>/<MODEL_DIR>/EffectIcon/ZIC/<STEM>.zip` (primary probe).
   Uri zicZipLowerUri(String stem, {Uri? baseUri}) {
     final cleanStem = _validatePathSegmentStem(stem);
@@ -237,6 +252,9 @@ class HglCatalogEntry {
   /// Optional human-readable display name parsed from delimited columns.
   final String? displayName;
 
+  /// Optional full archive download URL parsed from JSON catalog entries.
+  final Uri? sourceUrl;
+
   /// Any additional unknown trailing columns preserved without failing parsing.
   final List<String> extraColumns;
 
@@ -246,6 +264,7 @@ class HglCatalogEntry {
     this.category,
     this.version,
     this.displayName,
+    this.sourceUrl,
     this.extraColumns = const [],
   });
 
@@ -274,6 +293,7 @@ class HglCatalogEntry {
         category != other.category ||
         version != other.version ||
         displayName != other.displayName ||
+        sourceUrl != other.sourceUrl ||
         extraColumns.length != other.extraColumns.length) {
       return false;
     }
@@ -290,13 +310,15 @@ class HglCatalogEntry {
     category,
     version,
     displayName,
+    sourceUrl,
     Object.hashAll(extraColumns),
   );
 
   @override
   String toString() =>
       'HglCatalogEntry(stem: $stem, zipFileName: $zipFileName, '
-      'category: $category, version: $version, displayName: $displayName)';
+      'category: $category, version: $version, displayName: $displayName, '
+      'sourceUrl: $sourceUrl)';
 }
 
 /// Fetched and parsed catalog index for a specific [HglArchiveTarget].
@@ -411,11 +433,17 @@ class HglCatalogParser {
   /// Parses the content of an `HGL_AllZDL.lst` index into deduplicated
   /// [HglCatalogEntry] records.
   ///
-  /// When the trimmed payload starts with `{` or `[`, decodes the document as
-  /// JSON using `dart:convert` (`jsonDecode`) and recursively traverses nested
-  /// maps and lists to extract effect entries. Malformed JSON throws an
-  /// [HglArchiveException] with [HglArchiveErrorKind.invalidCatalog] instead of
-  /// falling back to the line-based parser.
+  /// Strips leading UTF-8 BOM (`\uFEFF`), trailing NUL bytes (`\u0000`), and
+  /// outer whitespace before inspecting the payload.
+  ///
+  /// When the payload starts with `{` or `[` (including after optional leading
+  /// `//` or `/* */` comments), normalizes relaxed JSON via a quote-aware
+  /// preprocessor (stripping comments and trailing commas outside strings, and
+  /// escaping raw `\t`/`\r`/`\n` inside strings) before calling `jsonDecode`.
+  /// If `jsonDecode` still throws a [FormatException], attempts a secondary
+  /// `{ ... }` object-block scanner fallback and throws an [HglArchiveException]
+  /// with [HglArchiveErrorKind.invalidCatalog] (including offset and snippet
+  /// diagnostics) only if zero entries can be extracted.
   ///
   /// For non-JSON inputs, falls back to the resilient plain-text / CSV / TSV
   /// line parser tolerating UTF-8 BOMs, CRLF/CR/LF line endings, blank lines,
@@ -423,15 +451,11 @@ class HglCatalogParser {
   static List<HglCatalogEntry> parseLines(String content, {Uri? sourceUri}) {
     if (content.isEmpty) return const [];
 
-    var cleanedContent = content;
-    if (cleanedContent.startsWith('\uFEFF')) {
-      cleanedContent = cleanedContent.substring(1);
-    }
-
+    final cleanedContent = _stripBomAndTrailingNulls(content);
     final trimmed = cleanedContent.trim();
     if (trimmed.isEmpty) return const [];
 
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    if (_startsWithJsonPayload(trimmed)) {
       return _parseJsonDocument(trimmed, sourceUri: sourceUri);
     }
 
@@ -472,17 +496,233 @@ class HglCatalogParser {
     return List<HglCatalogEntry>.unmodifiable(entries);
   }
 
+  /// Strips leading UTF-8 BOM (`\uFEFF`) and trailing NUL bytes (`\u0000`)
+  /// interleaved with trailing outer whitespace.
+  static String _stripBomAndTrailingNulls(String content) {
+    int start = 0;
+    while (start < content.length) {
+      final code = content.codeUnitAt(start);
+      if (code == 0xFEFF || code == 0x00) {
+        start++;
+      } else {
+        break;
+      }
+    }
+
+    int end = content.length;
+    while (end > start) {
+      final code = content.codeUnitAt(end - 1);
+      if (code == 0x00 || _isWhitespaceCodeUnit(code)) {
+        end--;
+      } else {
+        break;
+      }
+    }
+
+    if (start == 0 && end == content.length) {
+      return content;
+    }
+    return content.substring(start, end);
+  }
+
+  /// Returns true when [trimmed] begins with `{` or `[` directly, or after
+  /// leading `//` / `/* ... */` comments and whitespace.
+  static bool _startsWithJsonPayload(String trimmed) {
+    int i = 0;
+    final len = trimmed.length;
+    while (i < len) {
+      final ch = trimmed.codeUnitAt(i);
+      if (_isWhitespaceCodeUnit(ch)) {
+        i++;
+        continue;
+      }
+      if (ch == 0x7B || ch == 0x5B) {
+        // '{' or '['
+        return true;
+      }
+      if (ch == 0x2F && i + 1 < len) {
+        final next = trimmed.codeUnitAt(i + 1);
+        if (next == 0x2F) {
+          // '//' line comment
+          i += 2;
+          while (i < len &&
+              trimmed.codeUnitAt(i) != 0x0A &&
+              trimmed.codeUnitAt(i) != 0x0D) {
+            i++;
+          }
+          continue;
+        }
+        if (next == 0x2A) {
+          // '/*' block comment
+          i += 2;
+          while (i + 1 < len &&
+              !(trimmed.codeUnitAt(i) == 0x2A &&
+                  trimmed.codeUnitAt(i + 1) == 0x2F)) {
+            i++;
+          }
+          i = i + 1 < len ? i + 2 : len;
+          continue;
+        }
+      }
+      return false;
+    }
+    return false;
+  }
+
+  /// Quote-aware preprocessor normalizing relaxed JSON syntax into strict JSON
+  /// suitable for `dart:convert`'s `jsonDecode`:
+  /// - Preserves `"..."` string literals untouched (respecting `\"` / `\\`).
+  /// - Escapes raw unescaped `\t`, `\r`, and `\n` control characters inside
+  ///   double-quoted string values.
+  /// - Strips `//...` single-line comments and `/*...*/` block comments
+  ///   outside string literals.
+  /// - Removes trailing commas immediately preceding `}` or `]` outside string
+  ///   literals.
+  static String sanitizeLenientJson(String input) {
+    // Pass 1: strip comments outside strings & escape raw \t/\r/\n inside strings.
+    final pass1 = StringBuffer();
+    final len = input.length;
+    bool inString = false;
+    bool escaped = false;
+
+    for (int i = 0; i < len; i++) {
+      final code = input.codeUnitAt(i);
+
+      if (inString) {
+        if (escaped) {
+          pass1.writeCharCode(code);
+          escaped = false;
+        } else if (code == 0x5C) {
+          // '\'
+          pass1.writeCharCode(code);
+          escaped = true;
+        } else if (code == 0x22) {
+          // '"'
+          pass1.writeCharCode(code);
+          inString = false;
+        } else if (code == 0x0A) {
+          pass1.write(r'\n');
+        } else if (code == 0x0D) {
+          pass1.write(r'\r');
+        } else if (code == 0x09) {
+          pass1.write(r'\t');
+        } else {
+          pass1.writeCharCode(code);
+        }
+        continue;
+      }
+
+      if (code == 0x22) {
+        // '"'
+        pass1.writeCharCode(code);
+        inString = true;
+        escaped = false;
+      } else if (code == 0x2F && i + 1 < len) {
+        final next = input.codeUnitAt(i + 1);
+        if (next == 0x2F) {
+          // Single-line // comment: skip up to newline (preserve newline).
+          i += 2;
+          while (i < len) {
+            final c = input.codeUnitAt(i);
+            if (c == 0x0A || c == 0x0D) {
+              i--; // Let outer loop emit the newline.
+              break;
+            }
+            i++;
+          }
+        } else if (next == 0x2A) {
+          // Block /* ... */ comment: replace with a single space.
+          i += 2;
+          bool closed = false;
+          while (i + 1 < len) {
+            if (input.codeUnitAt(i) == 0x2A &&
+                input.codeUnitAt(i + 1) == 0x2F) {
+              i++; // Outer loop will advance past '/'.
+              closed = true;
+              break;
+            }
+            i++;
+          }
+          if (!closed) {
+            i = len;
+          }
+          pass1.writeCharCode(0x20);
+        } else {
+          pass1.writeCharCode(code);
+        }
+      } else {
+        pass1.writeCharCode(code);
+      }
+    }
+
+    // Pass 2: remove trailing commas preceding '}' or ']' outside strings.
+    final stripped = pass1.toString();
+    final pass2 = StringBuffer();
+    final strippedLen = stripped.length;
+    inString = false;
+    escaped = false;
+
+    for (int i = 0; i < strippedLen; i++) {
+      final code = stripped.codeUnitAt(i);
+
+      if (inString) {
+        pass2.writeCharCode(code);
+        if (escaped) {
+          escaped = false;
+        } else if (code == 0x5C) {
+          escaped = true;
+        } else if (code == 0x22) {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (code == 0x22) {
+        pass2.writeCharCode(code);
+        inString = true;
+        escaped = false;
+      } else if (code == 0x2C) {
+        // ',' — omit if next non-whitespace token is '}' or ']'.
+        int j = i + 1;
+        while (j < strippedLen &&
+            _isWhitespaceCodeUnit(stripped.codeUnitAt(j))) {
+          j++;
+        }
+        if (j < strippedLen &&
+            (stripped.codeUnitAt(j) == 0x7D ||
+                stripped.codeUnitAt(j) == 0x5D)) {
+          continue;
+        }
+        pass2.writeCharCode(code);
+      } else {
+        pass2.writeCharCode(code);
+      }
+    }
+
+    return pass2.toString().trim();
+  }
+
   static List<HglCatalogEntry> _parseJsonDocument(
     String trimmedJson, {
     Uri? sourceUri,
   }) {
-    final dynamic decoded;
+    final sanitizedJson = sanitizeLenientJson(trimmedJson);
+    if (sanitizedJson.isEmpty) return const [];
+
     try {
-      decoded = jsonDecode(trimmedJson);
+      final decoded = jsonDecode(sanitizedJson);
+      final entries = <HglCatalogEntry>[];
+      final seenUpperStems = <String>{};
+      _collectJsonEntries(decoded, entries, seenUpperStems);
+      return List<HglCatalogEntry>.unmodifiable(entries);
     } on FormatException catch (e) {
+      final fallbackEntries = _extractFallbackJsonObjectEntries(sanitizedJson);
+      if (fallbackEntries.isNotEmpty) {
+        return List<HglCatalogEntry>.unmodifiable(fallbackEntries);
+      }
       throw HglArchiveException(
         kind: HglArchiveErrorKind.invalidCatalog,
-        message: 'Failed to parse JSON HGL_AllZDL.lst catalog: ${e.message}',
+        message: _formatJsonParseErrorMessage(e, sanitizedJson),
         uri: sourceUri,
         cause: e,
       );
@@ -494,12 +734,307 @@ class HglCatalogParser {
         cause: e,
       );
     }
+  }
+
+  static String _formatJsonParseErrorMessage(
+    FormatException error,
+    String sanitizedJson,
+  ) {
+    final offset = error.offset;
+    final snippet = _buildSanitizedErrorSnippet(sanitizedJson, offset: offset);
+    final locationPart = offset != null
+        ? ' (offset $offset${snippet != null ? ' near "$snippet"' : ''})'
+        : (snippet != null ? ' (near "$snippet")' : '');
+    return 'Failed to parse JSON HGL_AllZDL.lst catalog: '
+        '${error.message}$locationPart';
+  }
+
+  static String? _buildSanitizedErrorSnippet(
+    String source, {
+    int? offset,
+  }) {
+    if (source.isEmpty) return null;
+    final center = (offset ?? 0).clamp(0, source.length);
+    const radius = 24;
+    final start = center > radius ? center - radius : 0;
+    final end = (center + radius) < source.length
+        ? center + radius
+        : source.length;
+    final rawSlice = source.substring(start, end);
+
+    final buf = StringBuffer();
+    if (start > 0) buf.write('...');
+    for (int i = 0; i < rawSlice.length; i++) {
+      final code = rawSlice.codeUnitAt(i);
+      if (code == 0x0A) {
+        buf.write(r'\n');
+      } else if (code == 0x0D) {
+        buf.write(r'\r');
+      } else if (code == 0x09) {
+        buf.write(r'\t');
+      } else if (code < 0x20 || code == 0x7F) {
+        buf.write('\\x${code.toRadixString(16).padLeft(2, '0')}');
+      } else {
+        buf.writeCharCode(code);
+      }
+    }
+    if (end < source.length) buf.write('...');
+    return buf.toString();
+  }
+
+  /// Secondary `{ ... }` object-block scanner used when `jsonDecode` still
+  /// throws a [FormatException] after lenient preprocessing.
+  ///
+  /// Only inspects complete closed `{ ... }` blocks so truncated or wholly
+  /// corrupt payloads yield zero entries and fail with [HglArchiveErrorKind.invalidCatalog].
+  static List<HglCatalogEntry> _extractFallbackJsonObjectEntries(
+    String sanitizedJson,
+  ) {
+    final spans = <({int start, int end})>[];
+    final openStack = <int>[];
+    bool inString = false;
+    bool escaped = false;
+
+    for (int i = 0; i < sanitizedJson.length; i++) {
+      final code = sanitizedJson.codeUnitAt(i);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (code == 0x5C) {
+          escaped = true;
+        } else if (code == 0x22) {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (code == 0x22) {
+        inString = true;
+        escaped = false;
+      } else if (code == 0x7B) {
+        // '{'
+        openStack.add(i);
+      } else if (code == 0x7D && openStack.isNotEmpty) {
+        // '}'
+        final start = openStack.removeLast();
+        spans.add((start: start, end: i + 1));
+      }
+    }
+
+    if (spans.isEmpty) return const [];
+    spans.sort((a, b) => a.start.compareTo(b.start));
 
     final entries = <HglCatalogEntry>[];
     final seenUpperStems = <String>{};
-    _collectJsonEntries(decoded, entries, seenUpperStems);
-    return List<HglCatalogEntry>.unmodifiable(entries);
+
+    for (final span in spans) {
+      final block = sanitizedJson.substring(span.start, span.end);
+      Map<dynamic, dynamic>? candidateMap;
+      try {
+        final decoded = jsonDecode(block);
+        if (decoded is Map) {
+          candidateMap = decoded;
+        }
+      } catch (_) {
+        candidateMap = _extractDirectObjectProperties(block);
+      }
+
+      if (candidateMap == null || candidateMap.isEmpty) continue;
+      final entry = _tryExtractJsonObjectEntry(candidateMap);
+      if (entry != null && seenUpperStems.add(entry.normalizedStem)) {
+        entries.add(entry);
+      }
+    }
+
+    return entries;
   }
+
+  /// Extracts direct string and numeric `key: value` pairs at top level of a
+  /// single `{ ... }` block, skipping any nested `{ ... }` or `[ ... ]` values.
+  static Map<String, dynamic> _extractDirectObjectProperties(String block) {
+    final props = <String, dynamic>{};
+    if (block.length < 2) return props;
+
+    int i = 1;
+    final end = block.length - 1;
+    int depth = 0;
+
+    while (i < end) {
+      final code = block.codeUnitAt(i);
+
+      if (depth > 0) {
+        if (code == 0x22) {
+          final parsed = _readQuotedStringLiteral(block, i, end);
+          if (parsed == null) break;
+          i = parsed.nextIndex;
+        } else if (code == 0x7B || code == 0x5B) {
+          depth++;
+          i++;
+        } else if (code == 0x7D || code == 0x5D) {
+          depth--;
+          i++;
+        } else {
+          i++;
+        }
+        continue;
+      }
+
+      if (_isWhitespaceCodeUnit(code) || code == 0x2C) {
+        i++;
+        continue;
+      }
+      if (code == 0x7B || code == 0x5B) {
+        depth++;
+        i++;
+        continue;
+      }
+      if (code == 0x7D || code == 0x5D) {
+        i++;
+        continue;
+      }
+
+      String? key;
+      int nextIdx;
+      if (code == 0x22) {
+        final parsedKey = _readQuotedStringLiteral(block, i, end);
+        if (parsedKey == null) break;
+        key = parsedKey.value;
+        nextIdx = parsedKey.nextIndex;
+      } else if (_isIdentifierStartCodeUnit(code)) {
+        int j = i + 1;
+        while (j < end && _isIdentifierPartCodeUnit(block.codeUnitAt(j))) {
+          j++;
+        }
+        key = block.substring(i, j);
+        nextIdx = j;
+      } else {
+        i++;
+        continue;
+      }
+
+      while (nextIdx < end &&
+          _isWhitespaceCodeUnit(block.codeUnitAt(nextIdx))) {
+        nextIdx++;
+      }
+      if (nextIdx >= end || block.codeUnitAt(nextIdx) != 0x3A) {
+        // Not followed by ':'
+        i = nextIdx;
+        continue;
+      }
+
+      // Advance past ':' and whitespace to value.
+      nextIdx++;
+      while (nextIdx < end &&
+          _isWhitespaceCodeUnit(block.codeUnitAt(nextIdx))) {
+        nextIdx++;
+      }
+      if (nextIdx >= end) break;
+
+      final valCode = block.codeUnitAt(nextIdx);
+      if (valCode == 0x22) {
+        final parsedVal = _readQuotedStringLiteral(block, nextIdx, end);
+        if (parsedVal == null) break;
+        props.putIfAbsent(key, () => parsedVal.value);
+        i = parsedVal.nextIndex;
+      } else if (valCode == 0x7B || valCode == 0x5B) {
+        depth = 1;
+        i = nextIdx + 1;
+      } else {
+        int j = nextIdx;
+        while (j < end) {
+          final c = block.codeUnitAt(j);
+          if (c == 0x2C ||
+              c == 0x7D ||
+              c == 0x5D ||
+              c == 0x7B ||
+              c == 0x5B ||
+              c == 0x22 ||
+              _isWhitespaceCodeUnit(c)) {
+            break;
+          }
+          j++;
+        }
+        final token = block.substring(nextIdx, j).trim();
+        final number = num.tryParse(token);
+        if (number != null) {
+          props.putIfAbsent(key, () => number);
+        }
+        i = j > nextIdx ? j : nextIdx + 1;
+      }
+    }
+
+    return props;
+  }
+
+  static ({String value, int nextIndex})? _readQuotedStringLiteral(
+    String source,
+    int startQuote,
+    int limit,
+  ) {
+    bool escaped = false;
+    for (int i = startQuote + 1; i < limit; i++) {
+      final code = source.codeUnitAt(i);
+      if (escaped) {
+        escaped = false;
+      } else if (code == 0x5C) {
+        escaped = true;
+      } else if (code == 0x22) {
+        final literal = source.substring(startQuote, i + 1);
+        try {
+          final decoded = jsonDecode(literal);
+          if (decoded is String) {
+            return (value: decoded, nextIndex: i + 1);
+          }
+        } catch (_) {
+          // Fall back to basic unescaping if literal contains an invalid escape.
+        }
+        final inner = source.substring(startQuote + 1, i);
+        return (value: _unescapeBasicString(inner), nextIndex: i + 1);
+      }
+    }
+    return null;
+  }
+
+  static String _unescapeBasicString(String raw) {
+    final buf = StringBuffer();
+    for (int i = 0; i < raw.length; i++) {
+      final ch = raw[i];
+      if (ch == r'\' && i + 1 < raw.length) {
+        final next = raw[++i];
+        switch (next) {
+          case '"':
+            buf.write('"');
+          case r'\':
+            buf.write(r'\');
+          case '/':
+            buf.write('/');
+          case 'n':
+            buf.write('\n');
+          case 'r':
+            buf.write('\r');
+          case 't':
+            buf.write('\t');
+          default:
+            buf.write(next);
+        }
+      } else {
+        buf.write(ch);
+      }
+    }
+    return buf.toString();
+  }
+
+  static bool _isWhitespaceCodeUnit(int code) =>
+      code == 0x20 || code == 0x09 || code == 0x0A || code == 0x0D;
+
+  static bool _isIdentifierStartCodeUnit(int code) =>
+      (code >= 0x41 && code <= 0x5A) ||
+      (code >= 0x61 && code <= 0x7A) ||
+      code == 0x5F ||
+      code == 0x24;
+
+  static bool _isIdentifierPartCodeUnit(int code) =>
+      _isIdentifierStartCodeUnit(code) || (code >= 0x30 && code <= 0x39);
 
   static void _collectJsonEntries(
     dynamic node,
@@ -534,6 +1069,7 @@ class HglCatalogParser {
               HglCatalogEntry(
                 stem: fileInfo.stem,
                 zipFileName: fileInfo.zipFileName,
+                sourceUrl: _tryParseArchiveSourceUrl(item),
               ),
             );
           }
@@ -555,6 +1091,7 @@ class HglCatalogParser {
     if (lowerKeyValues.isEmpty) return null;
 
     ({String stem, String zipFileName})? fileInfo;
+    String? matchedRawFileToken;
     for (final key in _jsonFileKeyPriority) {
       final raw = lowerKeyValues[key];
       if (raw is! String) continue;
@@ -564,10 +1101,20 @@ class HglCatalogParser {
       );
       if (candidate != null) {
         fileInfo = candidate;
+        matchedRawFileToken = raw;
         break;
       }
     }
     if (fileInfo == null) return null;
+
+    Uri? sourceUrl;
+    final rawUrl = lowerKeyValues['url'];
+    if (rawUrl is String) {
+      sourceUrl = _tryParseArchiveSourceUrl(rawUrl);
+    }
+    if (sourceUrl == null && matchedRawFileToken != null) {
+      sourceUrl = _tryParseArchiveSourceUrl(matchedRawFileToken);
+    }
 
     final displayName = _readJsonScalarString(
       lowerKeyValues,
@@ -588,7 +1135,36 @@ class HglCatalogParser {
       category: category,
       version: version,
       displayName: displayName,
+      sourceUrl: sourceUrl,
     );
+  }
+
+  static Uri? _tryParseArchiveSourceUrl(String raw) {
+    var cleaned = raw.trim();
+    if (cleaned.length >= 2 &&
+        ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+            (cleaned.startsWith("'") && cleaned.endsWith("'")))) {
+      cleaned = cleaned.substring(1, cleaned.length - 1).trim();
+    }
+    if (!cleaned.contains('://')) return null;
+
+    final withoutQueryOrFragment = cleaned.split('?').first.split('#').first;
+    final rawSegments = withoutQueryOrFragment.replaceAll('\\', '/').split('/');
+    if (rawSegments.any(
+      (s) => s == '..' || s.toLowerCase().contains('%2e%2e'),
+    )) {
+      return null;
+    }
+
+    final uri = Uri.tryParse(cleaned);
+    if (uri == null) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if ((scheme != 'http' && scheme != 'https') || uri.host.isEmpty) {
+      return null;
+    }
+    if (uri.pathSegments.any((s) => s == '..')) return null;
+    if (!uri.path.toLowerCase().endsWith('.zip')) return null;
+    return uri;
   }
 
   static String? _readJsonScalarString(

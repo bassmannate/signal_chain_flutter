@@ -1,12 +1,29 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.5.0` Milestone 2.1 Completed — Live `HGL_AllZDL.lst` JSON Parser & Pedal Preset Target Refinements (`lib/core/archive/hgl_catalog.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`)  
+**Current Status:** `v1.5.0` Milestone 2.2 Completed — Lenient JSON `HGL_AllZDL.lst` Preprocessor & `ZDLF/` `.zip`/`.ZIP` 404 Fallback (`lib/core/archive/hgl_catalog.dart`, `lib/core/archive/hgl_archive_client.dart`)  
 **Active Milestone:** `v1.5.0` Ready to Cut *(Version held at `1.4.0+5`)*  
 **Last Updated:** 2026-12-01
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 `v1.5.0` Milestone 2.2 — Lenient JSON `HGL_AllZDL.lst` Parser & `ZDLF/` Case-Insensitive Archive Fallback
+*Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only)*
+- [x] **Quote-Aware Lenient JSON Preprocessor & Fallback Scanner (`lib/core/archive/hgl_catalog.dart`):**
+  * Stripped leading UTF-8 BOM (`\uFEFF`), trailing NUL bytes (`\u0000`), and outer whitespace before inspecting `HGL_AllZDL.lst` payloads (including JSON starting after leading comments).
+  * Added `HglCatalogParser.sanitizeLenientJson` quote-aware scanner preserving `"..."` string literals untouched while removing `//` and `/* */` comments outside strings, stripping trailing commas before `}` and `]` outside strings, and escaping raw unescaped `\t`, `\r`, and `\n` control characters inside string values before `jsonDecode`.
+  * Added secondary `{ ... }` object-block scanner fallback when `jsonDecode` still throws `FormatException`, extracting complete effect object blocks (`fileName`/`filename`/`zipFileName`/`zip`/`file`/`url` + sibling metadata) and throwing `HglArchiveException(HglArchiveErrorKind.invalidCatalog, ...)` with `FormatException.offset` and a short sanitized snippet only when zero entries can be extracted.
+  * Preserved optional `sourceUrl` on `HglCatalogEntry` and added case-preserving `HglArchiveTarget.zd2ZipUriForFileName` / `zd2ZipLowerUri` helpers.
+- [x] **Case-Insensitive `.zip` / `.ZIP` `ZDLF/` Fallback & Malformed-UTF-8 Tolerance (`lib/core/archive/hgl_archive_client.dart`):**
+  * Updated `HglArchiveClient.downloadEffect` to prefer `entry.sourceUrl` (when matching the configured archive host/base path) or `entry.zipFileName` under `ZDLF/`, and automatically retry opposite `.zip` <-> `.ZIP` casing on HTTP `404` (mirroring `EffectIcon/ZIC/`).
+  * Verified catalog response decoding via `utf8.decode(bytes, allowMalformed: true)` tolerates stray non-UTF-8 bytes in metadata fields.
+- [x] **Automated Verification:**
+  * Added unit tests in `test/core/archive/hgl_catalog_test.dart` and `test/core/archive/hgl_archive_client_test.dart` covering trailing commas before `}`/`]`, `//` and `/* */` comments, raw string control characters, trailing `\u0000` bytes, secondary `{ ... }` fallback, diagnostic offset/snippet error messages on corrupt JSON, non-UTF-8 metadata bytes, and `ZDLF/` `.zip` <-> `.ZIP` HTTP `404` fallback + same-host `sourceUrl` handling.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **631 passing tests** (0 failures).
+
+---
 
 ### 🟢 `v1.5.0` Milestone 2.1 — Live `HGL_AllZDL.lst` JSON Parsing & Pedal Preset Targets Fix
 *Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only)*

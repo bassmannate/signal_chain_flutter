@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../core/archive/hgl_archive_client.dart';
 import '../../core/import/import_file_system.dart';
 import '../../core/import/simple_zip_reader.dart';
 import '../../core/import/zic_companion_finder.dart';
@@ -19,6 +20,7 @@ import '../../protocols/zoom_onboard_effect_manager.dart';
 import '../connection/device_connection_controller.dart';
 import '../theme/horizontal_mouse_scroll_view.dart';
 import '../theme/studio_theme.dart';
+import 'hgl_archive_browser_dialog.dart';
 import 'onboard_effect_patch_usage.dart';
 import 'patch_editor_controller.dart';
 
@@ -86,6 +88,7 @@ class _OnboardEffectRowData {
 class CustomEffectsDialog extends StatefulWidget {
   final PatchEditorController editorController;
   final CustomEffectRepository? repository;
+  final HglArchiveClient? archiveClient;
   final FlstBackupRepository? backupRepository;
   final ImportFileSystem? fileSystemOverride;
   final String? initialDirectoryOverride;
@@ -95,6 +98,7 @@ class CustomEffectsDialog extends StatefulWidget {
     super.key,
     required this.editorController,
     this.repository,
+    this.archiveClient,
     this.backupRepository,
     this.fileSystemOverride,
     this.initialDirectoryOverride,
@@ -106,6 +110,7 @@ class CustomEffectsDialog extends StatefulWidget {
     required BuildContext context,
     required PatchEditorController editorController,
     CustomEffectRepository? repository,
+    HglArchiveClient? archiveClient,
     FlstBackupRepository? backupRepository,
     ImportFileSystem? fileSystemOverride,
     String? initialDirectoryOverride,
@@ -116,6 +121,7 @@ class CustomEffectsDialog extends StatefulWidget {
       builder: (context) => CustomEffectsDialog(
         editorController: editorController,
         repository: repository,
+        archiveClient: archiveClient,
         backupRepository: backupRepository,
         fileSystemOverride: fileSystemOverride,
         initialDirectoryOverride: initialDirectoryOverride,
@@ -141,7 +147,9 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
   late _CustomEffectsTab _activeTab;
 
   CustomEffectRepository? get _repository =>
-      widget.repository ?? widget.editorController.customEffectRepository;
+      widget.repository ??
+      widget.archiveClient?.customEffectRepository ??
+      widget.editorController.customEffectRepository;
 
   FlstBackupRepository? get _backupRepository =>
       widget.backupRepository ??
@@ -455,6 +463,26 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       _fsError = null;
     });
     await _openFileBrowserRoot();
+  }
+
+  Future<void> _openZoomArchiveBrowser() async {
+    final downloadedCount = await HglArchiveBrowserDialog.show(
+      context: context,
+      archiveClient: widget.archiveClient,
+      repository: _repository,
+      connectedDeviceFamily:
+          _connection.isConnected ? _connection.activeFamily : null,
+      editorController: widget.editorController,
+      onEffectsDownloaded: () {
+        if (mounted) {
+          _loadEntries();
+        }
+      },
+    );
+    if (!mounted) return;
+    if (downloadedCount > 0) {
+      await _loadEntries();
+    }
   }
 
   Future<void> _startAttachZicForEntry(CustomEffectEntry entry) async {
@@ -3278,82 +3306,106 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         // Action Row
         Wrap(
           spacing: 8,
-          runSpacing: 8,
+          runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
-          alignment: WrapAlignment.spaceBetween,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                ElevatedButton.icon(
-                  key: const Key('custom_effects_import_button'),
-                  icon: Icon(
-                    _showLocalFilePicker &&
-                            _attachingZicTarget == null &&
-                            !_matchingZicFolderMode
-                        ? Icons.folder_off_outlined
-                        : Icons.file_upload_outlined,
-                    size: 16,
-                  ),
-                  label: Text(
-                    _showLocalFilePicker &&
-                            _attachingZicTarget == null &&
-                            !_matchingZicFolderMode
-                        ? 'Hide File Browser'
-                        : 'Import .ZD2 / .ZIC / .ZIP...',
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: StudioTheme.colorCustom,
-                    foregroundColor: Colors.black,
-                    textStyle: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  onPressed: isMutatingDisabled
-                      ? null
-                      : () => _toggleFilePicker(forPedalInstall: false),
+            ElevatedButton.icon(
+              key: const Key('custom_effects_import_button'),
+              icon: Icon(
+                _showLocalFilePicker &&
+                        _attachingZicTarget == null &&
+                        !_matchingZicFolderMode
+                    ? Icons.folder_off_outlined
+                    : Icons.file_upload_outlined,
+                size: 15,
+              ),
+              label: Text(
+                _showLocalFilePicker &&
+                        _attachingZicTarget == null &&
+                        !_matchingZicFolderMode
+                    ? 'Hide File Browser'
+                    : 'Import .ZD2 / .ZIC / .ZIP...',
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: StudioTheme.colorCustom,
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
                 ),
-                Tooltip(
-                  message: matchFolderTooltip,
-                  child: OutlinedButton.icon(
-                    key: const Key('custom_effects_match_zic_folder_button'),
-                    icon: Icon(
-                      _showLocalFilePicker && _matchingZicFolderMode
-                          ? Icons.folder_off_outlined
-                          : Icons.folder_special_outlined,
-                      size: 15,
-                    ),
-                    label: Text(
-                      _showLocalFilePicker && _matchingZicFolderMode
-                          ? 'Cancel Folder Match'
-                          : 'Match .ZIC Folder...',
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: StudioTheme.colorModulation,
-                      side: BorderSide(
-                        color: canMatchFolder ||
-                                (_showLocalFilePicker && _matchingZicFolderMode)
-                            ? StudioTheme.colorModulation
-                            : StudioTheme.surfaceBorder,
-                      ),
-                      textStyle: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    onPressed: (_showLocalFilePicker && _matchingZicFolderMode)
-                        ? _toggleMatchZicFolderPicker
-                        : (canMatchFolder ? _toggleMatchZicFolderPicker : null),
-                  ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
                 ),
-              ],
+              ),
+              onPressed: isMutatingDisabled
+                  ? null
+                  : () => _toggleFilePicker(forPedalInstall: false),
             ),
-            const Text(
-              'Zoom .ZD2 + .ZIC / .ZIP',
-              style: TextStyle(fontSize: 11, color: Colors.grey),
+            OutlinedButton.icon(
+              key: const Key('custom_effects_browse_archive_button'),
+              icon: const Icon(Icons.cloud_download_outlined, size: 15),
+              label: const Text('Browse Zoom Archive'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: StudioTheme.colorModulation,
+                side: BorderSide(
+                  color: isMutatingDisabled
+                      ? StudioTheme.surfaceBorder
+                      : StudioTheme.colorModulation,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              onPressed: isMutatingDisabled ? null : _openZoomArchiveBrowser,
+            ),
+            Tooltip(
+              message: matchFolderTooltip,
+              child: OutlinedButton.icon(
+                key: const Key('custom_effects_match_zic_folder_button'),
+                icon: Icon(
+                  _showLocalFilePicker && _matchingZicFolderMode
+                      ? Icons.folder_off_outlined
+                      : Icons.folder_special_outlined,
+                  size: 15,
+                ),
+                label: Text(
+                  _showLocalFilePicker && _matchingZicFolderMode
+                      ? 'Cancel Folder Match'
+                      : 'Match .ZIC Folder...',
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: StudioTheme.colorModulation,
+                  side: BorderSide(
+                    color: canMatchFolder ||
+                            (_showLocalFilePicker && _matchingZicFolderMode)
+                        ? StudioTheme.colorModulation
+                        : StudioTheme.surfaceBorder,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                onPressed: (_showLocalFilePicker && _matchingZicFolderMode)
+                    ? _toggleMatchZicFolderPicker
+                    : (canMatchFolder ? _toggleMatchZicFolderPicker : null),
+              ),
             ),
           ],
         ),
