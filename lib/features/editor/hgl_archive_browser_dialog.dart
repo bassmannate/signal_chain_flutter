@@ -126,9 +126,16 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   int _batchTotalCount = 0;
   String? _batchCurrentLabel;
 
+  bool _isFetchingMetadata = false;
+  bool _isForceRefreshingMetadata = false;
+  int _metadataFetchCompleted = 0;
+  int _metadataFetchTotal = 0;
+
   int _totalDownloadedCount = 0;
   String? _downloadSummaryMessage;
   List<_HglDownloadItemOutcome> _downloadOutcomes = const [];
+
+  bool get _isBusyAction => _isDownloading || _isFetchingMetadata;
 
   @override
   void initState() {
@@ -211,6 +218,68 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
     });
   }
 
+  int _missingFullNameCount(HglCatalog? catalog) {
+    if (catalog == null) return 0;
+    return catalog.entries.where((e) => !e.hasDisplayName).length;
+  }
+
+  Future<HglCatalog> _enrichWithEffectiveRepository(HglCatalog catalog) async {
+    if (identical(_effectiveRepository, _client.customEffectRepository)) {
+      return catalog;
+    }
+    final tempClient = HglArchiveClient(
+      baseUri: _client.baseUri,
+      customEffectRepository: _effectiveRepository,
+      metadataCache: _client.metadataCache,
+    );
+    try {
+      final localMeta = await tempClient.resolveLocalMetadata(
+        catalog.target,
+        catalog.entries,
+      );
+      if (localMeta.isEmpty) return catalog;
+      final updated = [
+        for (final entry in catalog.entries)
+          HglArchiveClient.applyMetadataToEntry(
+            entry,
+            localMeta[entry.normalizedStem],
+          ),
+      ];
+      return HglCatalog(
+        target: catalog.target,
+        entries: updated,
+        sourceUri: catalog.sourceUri,
+        fetchedAt: catalog.fetchedAt,
+      );
+    } finally {
+      tempClient.close();
+    }
+  }
+
+  void _updateCatalogEntryInMemory(HglCatalogEntry updatedEntry) {
+    final current = _catalog;
+    if (current == null) return;
+    final normStem = updatedEntry.normalizedStem;
+    bool changed = false;
+    final nextEntries = [
+      for (final item in current.entries)
+        if (item.normalizedStem == normStem && item != updatedEntry)
+          (() {
+            changed = true;
+            return updatedEntry;
+          })()
+        else
+          item,
+    ];
+    if (!changed) return;
+    _catalog = HglCatalog(
+      target: current.target,
+      entries: nextEntries,
+      sourceUri: current.sourceUri,
+      fetchedAt: current.fetchedAt,
+    );
+  }
+
   Future<void> _loadCatalog() async {
     final target = _selectedTarget;
     final token = ++_catalogRequestToken;
@@ -218,14 +287,19 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
     setState(() {
       _isLoadingCatalog = true;
       _catalogError = null;
+      _isFetchingMetadata = false;
+      _isForceRefreshingMetadata = false;
+      _metadataFetchCompleted = 0;
+      _metadataFetchTotal = 0;
     });
 
     try {
       final fetched = await _client.fetchCatalog(target);
+      final enriched = await _enrichWithEffectiveRepository(fetched);
       await _refreshCacheStatus();
       if (!mounted || token != _catalogRequestToken) return;
       setState(() {
-        _catalog = fetched;
+        _catalog = enriched;
         _catalogError = null;
         _isLoadingCatalog = false;
       });
@@ -241,14 +315,77 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   }
 
   void _selectTarget(HglArchiveTarget target) {
-    if (_isDownloading || target == _selectedTarget) return;
+    if (_isBusyAction || target == _selectedTarget) return;
     setState(() {
       _selectedTarget = target;
       _selectedStems.clear();
       _downloadSummaryMessage = null;
       _downloadOutcomes = const [];
+      _isForceRefreshingMetadata = false;
     });
     _loadCatalog();
+  }
+
+  Future<void> _fetchNames({required bool forceRefresh}) async {
+    final catalog = _catalog;
+    if (_isBusyAction || _isLoadingCatalog || catalog == null) return;
+    if (catalog.entries.isEmpty) return;
+
+    final missingCount = _missingFullNameCount(catalog);
+    if (!forceRefresh && missingCount == 0) return;
+
+    final expectedTotal = forceRefresh ? catalog.entries.length : missingCount;
+    final target = _selectedTarget;
+    final token = _catalogRequestToken;
+
+    setState(() {
+      _isFetchingMetadata = true;
+      _isForceRefreshingMetadata = forceRefresh;
+      _metadataFetchCompleted = 0;
+      _metadataFetchTotal = expectedTotal;
+    });
+
+    try {
+      final resolvedMap = await _client.fetchMissingMetadata(
+        target,
+        catalog.entries,
+        forceRefresh: forceRefresh,
+        onProgress: (completed, total) {
+          if (!mounted || token != _catalogRequestToken) return;
+          setState(() {
+            _metadataFetchCompleted = completed;
+            _metadataFetchTotal = total;
+          });
+        },
+      );
+
+      if (!mounted || token != _catalogRequestToken) return;
+      final latestCatalog = _catalog ?? catalog;
+      final updatedEntries = [
+        for (final entry in latestCatalog.entries)
+          HglArchiveClient.applyMetadataToEntry(
+            entry,
+            resolvedMap[entry.normalizedStem],
+            overwrite: forceRefresh,
+          ),
+      ];
+      setState(() {
+        _catalog = HglCatalog(
+          target: latestCatalog.target,
+          entries: updatedEntries,
+          sourceUri: latestCatalog.sourceUri,
+          fetchedAt: latestCatalog.fetchedAt,
+        );
+        _isFetchingMetadata = false;
+        _isForceRefreshingMetadata = false;
+      });
+    } catch (_) {
+      if (!mounted || token != _catalogRequestToken) return;
+      setState(() {
+        _isFetchingMetadata = false;
+        _isForceRefreshingMetadata = false;
+      });
+    }
   }
 
   bool _isEntryCached(HglCatalogEntry entry) =>
@@ -266,7 +403,9 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
         final matchesStem = entry.stem.toLowerCase().contains(query);
         final matchesDisplayName =
             entry.displayName?.toLowerCase().contains(query) ?? false;
-        if (!matchesStem && !matchesDisplayName) {
+        final matchesDescription =
+            entry.description?.toLowerCase().contains(query) ?? false;
+        if (!matchesStem && !matchesDisplayName && !matchesDescription) {
           continue;
         }
       }
@@ -288,7 +427,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   }
 
   void _toggleEntrySelection(HglCatalogEntry entry) {
-    if (_isDownloading) return;
+    if (_isBusyAction) return;
     final key = entry.normalizedStem;
     setState(() {
       if (_selectedStems.contains(key)) {
@@ -300,7 +439,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   }
 
   void _toggleSelectAllVisible(List<HglCatalogEntry> visibleEntries) {
-    if (_isDownloading || visibleEntries.isEmpty) return;
+    if (_isBusyAction || visibleEntries.isEmpty) return;
     final visibleKeys = visibleEntries.map((e) => e.normalizedStem).toList();
     final allVisibleSelected = visibleKeys.every(_selectedStems.contains);
     setState(() {
@@ -336,7 +475,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   }
 
   Future<void> _downloadSingle(HglCatalogEntry entry) async {
-    if (_isDownloading) return;
+    if (_isBusyAction) return;
     final target = _selectedTarget;
 
     setState(() {
@@ -362,12 +501,16 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
           : (result.savedEntry.hasZic
                 ? ' (preserved ${result.savedEntry.zicFilename ?? '.ZIC'})'
                 : ' (no .ZIC icon)');
+      final resolvedTitle = result.catalogEntry.hasDisplayName
+          ? result.catalogEntry.displayName!.trim()
+          : result.parsedEffect.name;
       setState(() {
+        _updateCatalogEntryInMemory(result.catalogEntry);
         _isDownloading = false;
         _activeDownloadingStem = null;
         _selectedStems.remove(entry.normalizedStem);
         _downloadSummaryMessage =
-            'Downloaded ${result.zd2FileName}$iconSuffix → "${result.parsedEffect.name}"';
+            'Downloaded ${result.zd2FileName}$iconSuffix → "$resolvedTitle"';
         _downloadOutcomes = const [];
       });
     } catch (e) {
@@ -389,7 +532,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
 
   Future<void> _downloadSelected() async {
     final catalog = _catalog;
-    if (_isDownloading || catalog == null || _selectedStems.isEmpty) return;
+    if (_isBusyAction || catalog == null || _selectedStems.isEmpty) return;
 
     final target = _selectedTarget;
     final selectedEntries = catalog.entries
@@ -442,6 +585,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
           ),
         );
         if (mounted) {
+          _updateCatalogEntryInMemory(result.catalogEntry);
           _selectedStems.remove(entry.normalizedStem);
         }
         await _refreshCacheStatus();
@@ -588,7 +732,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
             tooltip: 'Refresh Catalog',
             constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
             padding: EdgeInsets.zero,
-            onPressed: (_isLoadingCatalog || _isDownloading)
+            onPressed: (_isLoadingCatalog || _isBusyAction)
                 ? null
                 : _loadCatalog,
           ),
@@ -613,13 +757,19 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
               _buildSearchField(),
               const SizedBox(height: 6),
 
-              // 3. Status Filter Chips + Batch Selection Controls
+              // 3. Status Filter Chips + Metadata Fetch & Batch Selection Controls
               _buildFilterAndBatchBar(
                 visibleEntries: visibleEntries,
                 allVisibleSelected: allVisibleSelected,
               ),
 
-              // 4. Sequential Batch Download Progress Banner
+              // 4A. Metadata Fetch Progress Banner
+              if (_isFetchingMetadata) ...[
+                const SizedBox(height: 6),
+                _buildMetadataProgressBanner(),
+              ],
+
+              // 4B. Sequential Batch Download Progress Banner
               if (_isDownloading && _batchTotalCount > 0) ...[
                 const SizedBox(height: 6),
                 _buildBatchProgressBanner(),
@@ -694,7 +844,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
               ),
               selected: _selectedTarget == target,
               visualDensity: VisualDensity.compact,
-              onSelected: _isDownloading ? null : (_) => _selectTarget(target),
+              onSelected: _isBusyAction ? null : (_) => _selectTarget(target),
             ),
         ],
       ),
@@ -739,7 +889,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
       controller: _searchController,
       style: const TextStyle(fontSize: 12, color: Colors.white),
       decoration: InputDecoration(
-        hintText: 'Search by effect stem or display name...',
+        hintText: 'Search by name, stem, or description...',
         hintStyle: const TextStyle(fontSize: 12, color: Colors.grey),
         prefixIcon: const Icon(Icons.search, size: 16, color: Colors.grey),
         suffixIcon: _searchQuery.isNotEmpty
@@ -775,7 +925,17 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   }) {
     final selectedCount = _selectedStems.length;
     final canBatchDownload =
-        selectedCount > 0 && !_isDownloading && !_isLoadingCatalog;
+        selectedCount > 0 && !_isBusyAction && !_isLoadingCatalog;
+    final totalCatalogEntries = _catalog?.entries.length ?? 0;
+    final hasCatalogEntries = totalCatalogEntries > 0;
+    final missingNameCount = _missingFullNameCount(_catalog);
+    final isRefreshMode = missingNameCount == 0;
+    final showFetchNamesButton = hasCatalogEntries && !_isLoadingCatalog;
+    final canFetchMetadata =
+        hasCatalogEntries && !_isBusyAction && !_isLoadingCatalog;
+    final fetchButtonLabel = _isFetchingMetadata
+        ? (_isForceRefreshingMetadata ? 'Refresh Names' : 'Fetch Full Names')
+        : (isRefreshMode ? 'Refresh Names' : 'Fetch Full Names');
 
     return Wrap(
       spacing: 8,
@@ -803,6 +963,52 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            if (showFetchNamesButton)
+              Tooltip(
+                message: _isFetchingMetadata
+                    ? 'Fetching full names and descriptions from .ZD2 headers...'
+                    : (isRefreshMode
+                          ? 'Re-fetch full names & descriptions from .ZD2 headers for all $totalCatalogEntries effects'
+                          : 'Fetch full names & descriptions for $missingNameCount unresolved effects'),
+                child: OutlinedButton.icon(
+                  key: const Key('hgl_fetch_metadata_button'),
+                  icon: _isFetchingMetadata
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: StudioTheme.colorModulation,
+                          ),
+                        )
+                      : Icon(
+                          isRefreshMode ? Icons.refresh : Icons.auto_fix_high,
+                          size: 14,
+                        ),
+                  label: Text(fetchButtonLabel),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: StudioTheme.colorModulation,
+                    side: BorderSide(
+                      color: canFetchMetadata
+                          ? StudioTheme.colorModulation
+                          : StudioTheme.surfaceBorder,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: canFetchMetadata
+                      ? () => _fetchNames(forceRefresh: isRefreshMode)
+                      : null,
+                ),
+              ),
             if (visibleEntries.isNotEmpty)
               TextButton(
                 key: const Key('hgl_select_all_visible_button'),
@@ -814,7 +1020,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                onPressed: _isDownloading
+                onPressed: _isBusyAction
                     ? null
                     : () => _toggleSelectAllVisible(visibleEntries),
                 child: Text(
@@ -848,6 +1054,64 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildMetadataProgressBanner() {
+    final fraction = _metadataFetchTotal > 0
+        ? (_metadataFetchCompleted / _metadataFetchTotal).clamp(0.0, 1.0)
+        : null;
+
+    return Container(
+      key: const Key('hgl_metadata_progress_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: StudioTheme.colorModulation.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: StudioTheme.colorModulation.withValues(alpha: 0.6),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: StudioTheme.colorModulation,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Fetching names $_metadataFetchCompleted of $_metadataFetchTotal...',
+                  key: const Key('hgl_metadata_progress_text'),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: StudioTheme.colorModulation,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              key: const Key('hgl_metadata_progress_bar'),
+              value: fraction,
+              minHeight: 5,
+              backgroundColor: StudioTheme.surface,
+              color: StudioTheme.colorModulation,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1186,13 +1450,13 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
             value: isSelected,
             visualDensity: VisualDensity.compact,
             activeColor: StudioTheme.colorCustom,
-            onChanged: _isDownloading
+            onChanged: _isBusyAction
                 ? null
                 : (_) => _toggleEntrySelection(entry),
           ),
           Container(
             width: 4,
-            height: 36,
+            height: entry.hasDescription ? 46 : 36,
             decoration: BoxDecoration(
               color: accentColor,
               borderRadius: BorderRadius.circular(2),
@@ -1202,7 +1466,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
           Expanded(
             child: InkWell(
               borderRadius: BorderRadius.circular(4),
-              onTap: _isDownloading
+              onTap: _isBusyAction
                   ? null
                   : () => _toggleEntrySelection(entry),
               child: Column(
@@ -1215,12 +1479,39 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                     children: [
                       Text(
                         entry.label,
+                        key: Key('hgl_entry_name_$normStem'),
                         style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.bold,
                           color: Colors.white,
                         ),
                       ),
+                      if (entry.hasDisplayName &&
+                          entry.displayName!.trim().toUpperCase() != normStem)
+                        Container(
+                          key: Key('hgl_stem_badge_$normStem'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: StudioTheme.surfaceElevated,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: StudioTheme.surfaceBorder,
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Text(
+                            entry.stem,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.grey.shade300,
+                            ),
+                          ),
+                        ),
                       // Local cache badge: Cached vs Available
                       Container(
                         key: Key('hgl_cache_badge_$normStem'),
@@ -1293,6 +1584,20 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                         ),
                     ],
                   ),
+                  if (entry.hasDescription) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      entry.description!.trim(),
+                      key: Key('hgl_entry_description_$normStem'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade300,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 3),
                   Text(
                     metaParts.join(' • '),
@@ -1335,7 +1640,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                   ? StudioTheme.colorCustom
                   : StudioTheme.colorModulation,
               side: BorderSide(
-                color: _isDownloading
+                color: _isBusyAction
                     ? StudioTheme.surfaceBorder
                     : (isCached
                           ? StudioTheme.colorCustom
@@ -1349,7 +1654,7 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                 fontWeight: FontWeight.bold,
               ),
             ),
-            onPressed: _isDownloading ? null : () => _downloadSingle(entry),
+            onPressed: _isBusyAction ? null : () => _downloadSingle(entry),
           ),
         ],
       ),

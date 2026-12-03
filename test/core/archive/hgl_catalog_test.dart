@@ -489,6 +489,63 @@ EMPTY_CAT.ZIP,,1.30,Clean Boost,trailing_1,trailing_2
       expect(entries.length, equals(1));
       expect(entries.single.stem, equals('SAFE_FX'));
     });
+
+    test('parses 32-bit effectId fields from JSON and CSV/TSV catalogs and ignores stem-identical names', () {
+      const jsonCatalog = '''
+{
+  "modelId": "0x25",
+  "modelName": "MS-200D+",
+  "list": [
+    {
+      "effectId": "0x1000100",
+      "fileName": "COESC5G1.ZIP",
+      "name": "COESC5G1",
+      "version": "1.00"
+    },
+    {
+      "id": 16777488,
+      "fileName": "COEMC6G1.ZIP",
+      "version": "1.00"
+    },
+    {
+      "fxid": "01000120",
+      "fileName": "COEHC6G1.ZIP",
+      "version": "1.00"
+    }
+  ]
+}
+''';
+
+      final entries = HglCatalogParser.parseLines(jsonCatalog);
+      expect(entries.length, equals(3));
+
+      expect(entries[0].stem, equals('COESC5G1'));
+      expect(entries[0].effectId, equals(0x01000100));
+      expect(entries[0].formattedEffectId, equals('0x01000100'));
+      // Stem-identical name "COESC5G1" is stripped so built-in lookup can resolve it
+      expect(entries[0].displayName, isNull);
+      expect(entries[0].hasDisplayName, isFalse);
+
+      expect(entries[1].stem, equals('COEMC6G1'));
+      expect(entries[1].effectId, equals(0x01000110));
+      expect(entries[1].formattedEffectId, equals('0x01000110'));
+
+      expect(entries[2].stem, equals('COEHC6G1'));
+      expect(entries[2].effectId, equals(0x01000120));
+      expect(entries[2].formattedEffectId, equals('0x01000120'));
+
+      // CSV with explicit hex effectId column
+      const csvCatalog =
+          'COESC5G1.ZIP,0x1000100\n'
+          'COEMC6G1.ZIP,0x1000110,BOOST,1.00\n';
+      final csvEntries = HglCatalogParser.parseLines(csvCatalog);
+      expect(csvEntries.length, equals(2));
+      expect(csvEntries[0].effectId, equals(0x01000100));
+      expect(csvEntries[0].category, isNull);
+      expect(csvEntries[1].effectId, equals(0x01000110));
+      expect(csvEntries[1].category, equals('BOOST'));
+      expect(csvEntries[1].version, equals('1.00'));
+    });
   });
 }
 

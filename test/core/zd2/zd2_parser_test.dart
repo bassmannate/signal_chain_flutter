@@ -553,6 +553,199 @@ void main() {
         }
       },
     );
+
+    test('reads title strictly from 0x64 and description strictly from TXE1 (stopping at first NUL), ignoring PRME/PRMJ/INFO text and rejecting CMN placeholders', () {
+      // MS-200D+ realistic .ZD2: header 0x64 has trailing spaces + NUL + garbage,
+      // PRME has "CMN 0" and explanation, PRMJ has Japanese placeholder, TXE1 has
+      // NUL + trailing garbage, and INFO has binary DSP load.
+      final prmeJson = json.encode({
+        'name': 'CMN 0',
+        'screenName': 'CMN 0',
+        'explanation': 'PRME description must be ignored',
+        'Effect': {
+          'name': 'CMN 0',
+          'explanation': 'Nested PRME description must be ignored',
+        },
+        'Parameters': [
+          {'name': 'OnOff', 'mmax': 1, 'default': 1},
+          {'name': 'Gain', 'mmax': 100, 'default': 50},
+        ],
+      });
+      final prmjJson = json.encode({
+        'name': 'CMN 0',
+        'explanation': 'PRMJ text must be ignored',
+      });
+
+      final ms200dBytes = buildSyntheticZd2(
+        targetMask: 0x00000100, // MS-200D+
+        effectId: 0x01000010,
+        name: 'FAT BOOST ',
+        nameGarbageAfterNul: 'Z9',
+        groupByte: 0x01,
+        groupName: 'BOOST',
+        sections: [
+          (tag: 'INFO', payload: buildInfoPayload(54.0)),
+          (
+            tag: 'TXE1',
+            payload: Uint8List.fromList([
+              ...utf8.encode('Thick harmonic boost.'),
+              0x00,
+              ...utf8.encode('TRAILING GARBAGE'),
+            ]),
+          ),
+          (
+            tag: 'PRME',
+            payload: Uint8List.fromList([...utf8.encode(prmeJson), 0x00]),
+          ),
+          (
+            tag: 'PRMJ',
+            payload: Uint8List.fromList([...utf8.encode(prmjJson), 0x00]),
+          ),
+        ],
+      );
+
+      final parsedMs200d = Zd2Parser.parse(ms200dBytes);
+      expect(parsedMs200d.name, equals('FAT BOOST'));
+      expect(parsedMs200d.fullName, isNull);
+      expect(parsedMs200d.displayName, equals('FAT BOOST'));
+      expect(parsedMs200d.hasResolvedName, isTrue);
+      expect(parsedMs200d.description, equals('Thick harmonic boost.'));
+      expect(parsedMs200d.dspLoad, equals(20));
+      expect(parsedMs200d.parameters.map((p) => p.name), equals(['Gain']));
+
+      // Text INFO and PRME descriptions must NOT populate description when TXE1 is absent
+      final noTxe1Bytes = buildSyntheticZd2(
+        effectId: 0x01000778,
+        name: 'OPT COMP',
+        groupByte: 0x01,
+        groupName: 'DYNAMICS',
+        sections: [
+          (
+            tag: 'INFO',
+            payload: Uint8List.fromList([
+              ...utf8.encode('INFO text must not become description'),
+              0x00,
+            ]),
+          ),
+          (tag: 'PRME', payload: Uint8List.fromList(utf8.encode(prmeJson))),
+        ],
+      );
+      final parsedNoTxe1 = Zd2Parser.parse(noTxe1Bytes);
+      expect(parsedNoTxe1.displayName, equals('OPT COMP'));
+      expect(parsedNoTxe1.description, isNull);
+
+      // Placeholder CMN <n> labels (case-insensitive) are rejected from fullName and displayName
+      expect(Zd2Parser.isPlaceholderEffectName('CMN 0'), isTrue);
+      expect(Zd2Parser.isPlaceholderEffectName('cmn12'), isTrue);
+      expect(Zd2Parser.isPlaceholderEffectName('  CMN   3 '), isTrue);
+      expect(Zd2Parser.isPlaceholderEffectName('CMN Boost'), isFalse);
+
+      final cmnHeaderAndNameBytes = buildSyntheticZd2(
+        effectId: 0x01000779,
+        name: 'CMN 0',
+        sections: [
+          (
+            tag: 'NAME',
+            payload: Uint8List.fromList([...utf8.encode('cmn 42'), 0x00]),
+          ),
+        ],
+      );
+      final parsedCmn = Zd2Parser.parse(cmnHeaderAndNameBytes);
+      expect(parsedCmn.fullName, isNull);
+      expect(parsedCmn.hasResolvedName, isFalse);
+      expect(parsedCmn.name, equals('Custom (0x01000779)'));
+      expect(parsedCmn.displayName, equals('Custom (0x01000779)'));
+
+      // Direct ParsedZd2Effect guard also blocks CMN placeholder displayName
+      const directCmn = ParsedZd2Effect(
+        effectId: '0x0100077A',
+        intEffectId: 0x0100077A,
+        name: 'CMN 0',
+        fullName: 'cmn 1',
+        hasResolvedName: false,
+        groupName: 'DRIVE',
+        groupByte: 0x02,
+        checksum: 0,
+        targetMask: 0x00000100,
+      );
+      expect(directCmn.displayName, equals('Custom (0x0100077A)'));
+    });
+
+    test('treats stem-identical 0x64 header codes (e.g. COESC5G1 for COESC5G1.ZD2) as internal fallback while preferring distinct NAME chunks', () {
+      // MS-200D+ realistic .ZD2 where 0x64 equals the uppercase 8-char filename stem
+      final stemCodeBytes = buildSyntheticZd2(
+        targetMask: 0x00000100,
+        effectId: 0x01000100,
+        name: 'COESC5G1',
+        groupByte: 0x01,
+        groupName: 'BOOST',
+        sections: [
+          (
+            tag: 'TXE1',
+            payload: Uint8List.fromList([
+              ...utf8.encode('This booster creates a sound with a mid scoop.'),
+              0x00,
+            ]),
+          ),
+        ],
+      );
+
+      final parsedStemCode = Zd2Parser.parse(
+        stemCodeBytes,
+        sourceFilename: 'COESC5G1.ZD2',
+      );
+      expect(parsedStemCode.intEffectId, equals(0x01000100));
+      expect(parsedStemCode.name, equals('COESC5G1'));
+      expect(parsedStemCode.hasResolvedName, isFalse);
+      expect(parsedStemCode.isStemFallbackName, isTrue);
+      expect(
+        parsedStemCode.description,
+        equals('This booster creates a sound with a mid scoop.'),
+      );
+
+      // Distinct NAME chunk overrides stem-identical 0x64 fallback
+      final withDistinctNameBytes = buildSyntheticZd2(
+        targetMask: 0x00000100,
+        effectId: 0x01000100,
+        name: 'COESC5G1',
+        groupByte: 0x01,
+        groupName: 'BOOST',
+        sections: [
+          (
+            tag: 'NAME',
+            payload: Uint8List.fromList([...utf8.encode('V Shape Boost'), 0x00]),
+          ),
+        ],
+      );
+      final parsedDistinct = Zd2Parser.parse(
+        withDistinctNameBytes,
+        sourceFilename: 'COESC5G1.ZD2',
+      );
+      expect(parsedDistinct.hasResolvedName, isTrue);
+      expect(parsedDistinct.isStemFallbackName, isFalse);
+      expect(parsedDistinct.fullName, equals('V Shape Boost'));
+      expect(parsedDistinct.displayName, equals('V Shape Boost'));
+
+      // Stem-identical NAME chunk is also rejected as non-human fallback
+      final withStemNameChunkBytes = buildSyntheticZd2(
+        targetMask: 0x00000100,
+        effectId: 0x01000100,
+        name: 'COESC5G1',
+        sections: [
+          (
+            tag: 'NAME',
+            payload: Uint8List.fromList([...utf8.encode('coesc5g1'), 0x00]),
+          ),
+        ],
+      );
+      final parsedStemChunk = Zd2Parser.parse(
+        withStemNameChunkBytes,
+        sourceFilename: 'COESC5G1.ZD2',
+      );
+      expect(parsedStemChunk.fullName, isNull);
+      expect(parsedStemChunk.hasResolvedName, isFalse);
+      expect(parsedStemChunk.isStemFallbackName, isTrue);
+    });
   });
 }
 

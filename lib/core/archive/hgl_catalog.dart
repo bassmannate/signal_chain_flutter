@@ -243,14 +243,21 @@ class HglCatalogEntry {
   /// Archive filename (e.g., `'SHMR_PLT.ZIP'`).
   final String zipFileName;
 
+  /// Optional 32-bit DSP effect ID parsed from `HGL_AllZDL.lst`
+  /// (e.g., `0x01000100`).
+  final int? effectId;
+
   /// Optional category metadata parsed from delimited columns.
   final String? category;
 
   /// Optional version string parsed from delimited columns.
   final String? version;
 
-  /// Optional human-readable display name parsed from delimited columns.
+  /// Optional human-readable display name parsed from catalog or `.ZD2` metadata.
   final String? displayName;
+
+  /// Optional human-readable effect description parsed from `.ZD2` metadata.
+  final String? description;
 
   /// Optional full archive download URL parsed from JSON catalog entries.
   final Uri? sourceUrl;
@@ -261,9 +268,11 @@ class HglCatalogEntry {
   const HglCatalogEntry({
     required this.stem,
     required this.zipFileName,
+    this.effectId,
     this.category,
     this.version,
     this.displayName,
+    this.description,
     this.sourceUrl,
     this.extraColumns = const [],
   });
@@ -271,16 +280,55 @@ class HglCatalogEntry {
   /// Uppercase stem used for case-insensitive cache matching.
   String get normalizedStem => stem.toUpperCase();
 
+  /// Formatted uppercase 32-bit hex effect ID (`'0xXXXXXXXX'`), or `null` when
+  /// [effectId] is absent.
+  String? get formattedEffectId => effectId != null && effectId! > 0
+      ? '0x${(effectId! & 0xFFFFFFFF).toRadixString(16).toUpperCase().padLeft(8, '0')}'
+      : null;
+
   /// Expected `.ZD2` filename derived from [stem] (e.g., `'SHMR_PLT.ZD2'`).
   String get zd2FileName => '$stem.ZD2';
 
   /// Expected companion `.ZIC` filename derived from [stem] (e.g., `'SHMR_PLT.ZIC'`).
   String get zicFileName => '$stem.ZIC';
 
+  /// True when a non-empty resolved [displayName] distinct from [stem] is present.
+  bool get hasDisplayName {
+    final trimmed = displayName?.trim();
+    if (trimmed == null || trimmed.isEmpty) return false;
+    return trimmed.toUpperCase() != normalizedStem;
+  }
+
+  /// True when a non-empty [description] is present.
+  bool get hasDescription =>
+      description != null && description!.trim().isNotEmpty;
+
   /// Display label falling back to [stem] when [displayName] is absent.
-  String get label => (displayName != null && displayName!.trim().isNotEmpty)
-      ? displayName!.trim()
-      : stem;
+  String get label => hasDisplayName ? displayName!.trim() : stem;
+
+  HglCatalogEntry copyWith({
+    String? stem,
+    String? zipFileName,
+    int? effectId,
+    String? category,
+    String? version,
+    String? displayName,
+    String? description,
+    Uri? sourceUrl,
+    List<String>? extraColumns,
+  }) {
+    return HglCatalogEntry(
+      stem: stem ?? this.stem,
+      zipFileName: zipFileName ?? this.zipFileName,
+      effectId: effectId ?? this.effectId,
+      category: category ?? this.category,
+      version: version ?? this.version,
+      displayName: displayName ?? this.displayName,
+      description: description ?? this.description,
+      sourceUrl: sourceUrl ?? this.sourceUrl,
+      extraColumns: extraColumns ?? this.extraColumns,
+    );
+  }
 
   @override
   bool operator ==(Object other) {
@@ -290,9 +338,11 @@ class HglCatalogEntry {
     }
     if (stem != other.stem ||
         zipFileName != other.zipFileName ||
+        effectId != other.effectId ||
         category != other.category ||
         version != other.version ||
         displayName != other.displayName ||
+        description != other.description ||
         sourceUrl != other.sourceUrl ||
         extraColumns.length != other.extraColumns.length) {
       return false;
@@ -307,9 +357,11 @@ class HglCatalogEntry {
   int get hashCode => Object.hash(
     stem,
     zipFileName,
+    effectId,
     category,
     version,
     displayName,
+    description,
     sourceUrl,
     Object.hashAll(extraColumns),
   );
@@ -317,8 +369,9 @@ class HglCatalogEntry {
   @override
   String toString() =>
       'HglCatalogEntry(stem: $stem, zipFileName: $zipFileName, '
+      'effectId: ${formattedEffectId ?? effectId}, '
       'category: $category, version: $version, displayName: $displayName, '
-      'sourceUrl: $sourceUrl)';
+      'description: $description, sourceUrl: $sourceUrl)';
 }
 
 /// Fetched and parsed catalog index for a specific [HglArchiveTarget].
@@ -397,6 +450,30 @@ class HglCatalogParser {
     'effect',
   };
 
+  static const Set<String> _effectIdHeaderNames = {
+    'effectid',
+    'effect_id',
+    'fxid',
+    'fx_id',
+    'zdlid',
+    'zdl_id',
+    'dspid',
+    'dsp_id',
+    'id',
+  };
+
+  static const List<String> _jsonEffectIdKeyPriority = [
+    'effectid',
+    'effect_id',
+    'fxid',
+    'fx_id',
+    'zdlid',
+    'zdl_id',
+    'dspid',
+    'dsp_id',
+    'id',
+  ];
+
   static const List<String> _jsonFileKeyPriority = [
     'filename',
     'file_name',
@@ -428,6 +505,13 @@ class HglCatalogParser {
     'groupname',
     'group_name',
     'type',
+  ];
+
+  static const List<String> _jsonDescriptionKeyPriority = [
+    'description',
+    'explanation',
+    'desc',
+    'info',
   ];
 
   /// Parses the content of an `HGL_AllZDL.lst` index into deduplicated
@@ -1036,19 +1120,103 @@ class HglCatalogParser {
   static bool _isIdentifierPartCodeUnit(int code) =>
       _isIdentifierStartCodeUnit(code) || (code >= 0x30 && code <= 0x39);
 
+  /// Parses a 32-bit unsigned Zoom DSP effect ID from an `int`, `double`, or
+  /// hex/decimal `String` (e.g., `0x1000100`, `"0x01000100"`, `"1000100"`,
+  /// `"01000100"`, `16777472`).
+  ///
+  /// When [requireHexOrHighRange] is `true` (used for generic `"id"` keys),
+  /// ignores small sequential row integers (`< 0x01000000`) unless explicitly
+  /// prefixed with `0x`.
+  static int? parseEffectId(
+    dynamic raw, {
+    bool requireHexOrHighRange = false,
+  }) {
+    if (raw == null) return null;
+    if (raw is int) {
+      if (raw <= 0 || raw > 0xFFFFFFFF) return null;
+      if (requireHexOrHighRange && raw < 0x01000000) return null;
+      return raw;
+    }
+    if (raw is double) {
+      if (!raw.isFinite || raw != raw.truncateToDouble()) return null;
+      final asInt = raw.toInt();
+      if (asInt <= 0 || asInt > 0xFFFFFFFF) return null;
+      if (requireHexOrHighRange && asInt < 0x01000000) return null;
+      return asInt;
+    }
+    if (raw is! String) return null;
+
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    if (trimmed.startsWith('0x') || trimmed.startsWith('0X')) {
+      final hexPart = trimmed.substring(2).trim();
+      if (hexPart.isEmpty ||
+          hexPart.length > 8 ||
+          !RegExp(r'^[0-9a-fA-F]+$').hasMatch(hexPart)) {
+        return null;
+      }
+      final parsed = int.tryParse(hexPart, radix: 16);
+      if (parsed == null || parsed <= 0 || parsed > 0xFFFFFFFF) return null;
+      return parsed;
+    }
+
+    if (RegExp(r'^[0-9a-fA-F]{7,8}$').hasMatch(trimmed)) {
+      final hasHexLetters = RegExp(r'[a-fA-F]').hasMatch(trimmed);
+      final startsWithZero = trimmed.startsWith('0');
+      int? parsed;
+      if (hasHexLetters || startsWithZero) {
+        parsed = int.tryParse(trimmed, radix: 16);
+      } else {
+        final asDec = int.tryParse(trimmed, radix: 10);
+        if (asDec != null && asDec < 0x01000000) {
+          // 7- or 8-digit string below 0x01000000 (e.g. "1000100") is hex.
+          parsed = int.tryParse(trimmed, radix: 16);
+        } else {
+          parsed = asDec;
+        }
+      }
+      if (parsed == null || parsed <= 0 || parsed > 0xFFFFFFFF) return null;
+      if (requireHexOrHighRange && parsed < 0x01000000) return null;
+      return parsed;
+    }
+
+    if (RegExp(r'^\d+$').hasMatch(trimmed)) {
+      final parsed = int.tryParse(trimmed, radix: 10);
+      if (parsed == null || parsed <= 0 || parsed > 0xFFFFFFFF) return null;
+      if (requireHexOrHighRange && parsed < 0x01000000) return null;
+      return parsed;
+    }
+
+    return null;
+  }
+
   static void _collectJsonEntries(
     dynamic node,
     List<HglCatalogEntry> entries,
-    Set<String> seenUpperStems,
-  ) {
+    Set<String> seenUpperStems, {
+    int? parentEffectId,
+  }) {
     if (node is Map) {
-      final entry = _tryExtractJsonObjectEntry(node);
+      final entry = _tryExtractJsonObjectEntry(
+        node,
+        fallbackEffectId: parentEffectId,
+      );
       if (entry != null && seenUpperStems.add(entry.normalizedStem)) {
         entries.add(entry);
       }
-      for (final value in node.values) {
+      for (final mapEntry in node.entries) {
+        final value = mapEntry.value;
         if (value is Map || value is List) {
-          _collectJsonEntries(value, entries, seenUpperStems);
+          final keyEffectId = mapEntry.key is String
+              ? parseEffectId(mapEntry.key, requireHexOrHighRange: true)
+              : null;
+          _collectJsonEntries(
+            value,
+            entries,
+            seenUpperStems,
+            parentEffectId: keyEffectId,
+          );
         }
       }
       return;
@@ -1079,8 +1247,9 @@ class HglCatalogParser {
   }
 
   static HglCatalogEntry? _tryExtractJsonObjectEntry(
-    Map<dynamic, dynamic> map,
-  ) {
+    Map<dynamic, dynamic> map, {
+    int? fallbackEffectId,
+  }) {
     final lowerKeyValues = <String, dynamic>{};
     for (final entry in map.entries) {
       final key = entry.key;
@@ -1107,6 +1276,20 @@ class HglCatalogParser {
     }
     if (fileInfo == null) return null;
 
+    int? effectId;
+    for (final key in _jsonEffectIdKeyPriority) {
+      if (!lowerKeyValues.containsKey(key)) continue;
+      final candidate = parseEffectId(
+        lowerKeyValues[key],
+        requireHexOrHighRange: key == 'id',
+      );
+      if (candidate != null) {
+        effectId = candidate;
+        break;
+      }
+    }
+    effectId ??= fallbackEffectId;
+
     Uri? sourceUrl;
     final rawUrl = lowerKeyValues['url'];
     if (rawUrl is String) {
@@ -1116,10 +1299,15 @@ class HglCatalogParser {
       sourceUrl = _tryParseArchiveSourceUrl(matchedRawFileToken);
     }
 
-    final displayName = _readJsonScalarString(
+    final rawDisplayName = _readJsonScalarString(
       lowerKeyValues,
       _jsonDisplayNameKeyPriority,
     );
+    final displayName =
+        (rawDisplayName != null &&
+            rawDisplayName.trim().toUpperCase() != fileInfo.stem.toUpperCase())
+        ? rawDisplayName
+        : null;
     final version = _readJsonScalarString(
       lowerKeyValues,
       _jsonVersionKeyPriority,
@@ -1128,13 +1316,19 @@ class HglCatalogParser {
       lowerKeyValues,
       _jsonCategoryKeyPriority,
     );
+    final description = _readJsonScalarString(
+      lowerKeyValues,
+      _jsonDescriptionKeyPriority,
+    );
 
     return HglCatalogEntry(
       stem: fileInfo.stem,
       zipFileName: fileInfo.zipFileName,
+      effectId: effectId,
       category: category,
       version: version,
       displayName: displayName,
+      description: description,
       sourceUrl: sourceUrl,
     );
   }
@@ -1224,6 +1418,7 @@ class HglCatalogParser {
     if (columns.any(_hasArchiveExtension)) return null;
 
     int? fileIdx;
+    int? effectIdIdx;
     int? categoryIdx;
     int? versionIdx;
     int? displayNameIdx;
@@ -1233,6 +1428,9 @@ class HglCatalogParser {
       final key = columns[i].toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '');
       if (fileIdx == null && _fileHeaderNames.contains(key)) {
         fileIdx = i;
+        matchedKeywords++;
+      } else if (effectIdIdx == null && _effectIdHeaderNames.contains(key)) {
+        effectIdIdx = i;
         matchedKeywords++;
       } else if (categoryIdx == null && _categoryHeaderNames.contains(key)) {
         categoryIdx = i;
@@ -1250,6 +1448,7 @@ class HglCatalogParser {
     if (fileIdx != null && matchedKeywords >= 2) {
       return _HeaderMapping(
         fileIdx: fileIdx,
+        effectIdIdx: effectIdIdx,
         categoryIdx: categoryIdx,
         versionIdx: versionIdx,
         displayNameIdx: displayNameIdx,
@@ -1282,9 +1481,19 @@ class HglCatalogParser {
     final fileInfo = _extractStemAndZipName(columns[fileIdx]);
     if (fileInfo == null) return null;
 
+    int? effectId;
     final remaining = <String>[];
     for (int i = 0; i < columns.length; i++) {
       if (i == fileIdx) continue;
+      final col = columns[i].trim();
+      if (effectId == null &&
+          (col.startsWith('0x') || col.startsWith('0X'))) {
+        final parsedId = parseEffectId(col);
+        if (parsedId != null) {
+          effectId = parsedId;
+          continue;
+        }
+      }
       remaining.add(columns[i]);
     }
 
@@ -1331,9 +1540,15 @@ class HglCatalogParser {
       }
     }
 
+    if (displayName != null &&
+        displayName.trim().toUpperCase() == fileInfo.stem.toUpperCase()) {
+      displayName = null;
+    }
+
     return HglCatalogEntry(
       stem: fileInfo.stem,
       zipFileName: fileInfo.zipFileName,
+      effectId: effectId,
       category: category,
       version: version,
       displayName: displayName,
@@ -1356,6 +1571,7 @@ class HglCatalogParser {
 
     final knownIndices = <int>{
       mapping.fileIdx,
+      ?mapping.effectIdIdx,
       ?mapping.categoryIdx,
       ?mapping.versionIdx,
       ?mapping.displayNameIdx,
@@ -1368,12 +1584,20 @@ class HglCatalogParser {
       }
     }
 
+    final rawDisplayName = readCol(mapping.displayNameIdx);
+    final displayName =
+        (rawDisplayName != null &&
+            rawDisplayName.trim().toUpperCase() != fileInfo.stem.toUpperCase())
+        ? rawDisplayName
+        : null;
+
     return HglCatalogEntry(
       stem: fileInfo.stem,
       zipFileName: fileInfo.zipFileName,
+      effectId: parseEffectId(readCol(mapping.effectIdIdx)),
       category: readCol(mapping.categoryIdx),
       version: readCol(mapping.versionIdx),
-      displayName: readCol(mapping.displayNameIdx),
+      displayName: displayName,
       extraColumns: List<String>.unmodifiable(extras),
     );
   }
@@ -1471,12 +1695,14 @@ class HglCatalogParser {
 
 class _HeaderMapping {
   final int fileIdx;
+  final int? effectIdIdx;
   final int? categoryIdx;
   final int? versionIdx;
   final int? displayNameIdx;
 
   const _HeaderMapping({
     required this.fileIdx,
+    this.effectIdIdx,
     this.categoryIdx,
     this.versionIdx,
     this.displayNameIdx,

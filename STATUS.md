@@ -1,12 +1,64 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.5.0` Milestone 2.2 Completed — Lenient JSON `HGL_AllZDL.lst` Preprocessor & `ZDLF/` `.zip`/`.ZIP` 404 Fallback (`lib/core/archive/hgl_catalog.dart`, `lib/core/archive/hgl_archive_client.dart`)  
+**Current Status:** `v1.5.0` Milestone 2.5 Completed — 32-Bit `effectId` Built-In Catalog Lookup & Stem-Identical `.ZD2` `0x64` Title Guard (`lib/core/archive/hgl_catalog.dart`, `lib/core/archive/hgl_archive_client.dart`, `lib/core/archive/hgl_metadata_cache.dart`, `lib/core/zd2/zd2_parser.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`)  
 **Active Milestone:** `v1.5.0` Ready to Cut *(Version held at `1.4.0+5`)*  
-**Last Updated:** 2026-12-01
+**Last Updated:** 2026-12-02
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 `v1.5.0` Milestone 2.5 — Resolve Human-Readable Effect Names via 32-Bit `effectId` Lookup
+*Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only)*
+- [x] **32-Bit `effectId` Parsing & Built-In MS+ Catalog Indexing (`lib/core/archive/hgl_catalog.dart`, `lib/core/archive/hgl_archive_client.dart`):**
+  * Extended `HglCatalogEntry` with optional 32-bit `effectId` (and `formattedEffectId`) parsed from `HGL_AllZDL.lst` JSON (`effectId`, `fxid`, `zdlId`, `dspId`, `id`, or hex object keys) and CSV/TSV catalogs, rejecting stem-identical display names.
+  * Indexed all built-in MS+ catalogs (`ZoomMsPlusCatalog` / `EffectCatalogRegistry` covering `zoom_ms200d_plus_catalog_data.dart`, `zoom_ms60b_plus_catalog_data.dart`, `zoom_ms50g_plus_catalog_data.dart`, and `zoom_ms70cdr_plus_catalog_data.dart`) by `(DeviceFamily, effectId)` as well as a cross-family `effectId` fallback map.
+  * Wired 32-bit `effectId` lookup into `resolveLocalMetadata`, `downloadEffect`, and `fetchMissingMetadata` (checking `entry.effectId` and `.ZD2` offset `0x60` `parsedZd2.intEffectId` against `HglArchiveTarget.deviceFamily` first, then across all MS+ catalogs), immediately populating full human-readable catalog titles with zero `.ZIP` HTTP requests while preserving `TXE1` descriptions.
+- [x] **Stem-Identical `0x64` Internal Code Fallback Guards (`lib/core/zd2/zd2_parser.dart`, `lib/core/archive/hgl_metadata_cache.dart`, `lib/core/archive/hgl_archive_client.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`):**
+  * Updated `Zd2Parser` (`extractStem`, `isStemIdenticalName`, `ParsedZd2Effect.isStemFallbackName` / `hasDistinctFullName`) to treat header `0x64` codes equal to the uppercase filename stem (e.g., `"COESC5G1"` for `COESC5G1.ZD2`) as an internal code fallback (`hasResolvedName == false`) while preferring distinct `NAME` chunks and 32-bit `effectId` built-in catalog names.
+  * Guarded `HglArchiveClient.applyMetadataToEntry`, `fetchMissingMetadata`, `downloadEffect`, and `HglMetadataCache` (`load()`, `put()`, `inMemory()`) so stem-identical strings are never persisted as `displayName` in `hgl_metadata_cache.json` (storing `description` alone when available), never overwrite a human-readable `displayName` (including during `forceRefresh`), and are automatically stripped/evicted and re-saved cleanly on cache load.
+- [x] **Automated Verification:**
+  * Added unit & widget tests across `test/core/zd2/zd2_parser_test.dart`, `test/core/archive/hgl_catalog_test.dart`, `test/core/archive/hgl_metadata_cache_test.dart`, `test/core/archive/hgl_archive_client_test.dart`, and `test/features/editor/hgl_archive_browser_dialog_test.dart` verifying MS-200D+ `0x1000100`/`0x1000110`/`0x1000120` immediate resolution with zero `.ZIP` HTTP calls, preservation of human-readable catalog names alongside `TXE1` descriptions on download and **Fetch Full Names** / **Refresh Names**, device-family priority over cross-family fallback, and automatic eviction/upgrade of stem-identical `hgl_metadata_cache.json` entries.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **650 passing tests** (0 failures).
+
+---
+
+### 🟢 `v1.5.0` Milestone 2.4 — Fix `"CMN 0"` Effect Names on MS-200D+ & On-Demand Name Refresh
+*Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only)*
+- [x] **Strict `.ZD2` Header `0x64` Title & `TXE1` Description Parsing (`lib/core/zd2/zd2_parser.dart`):**
+  * Removed effect name and description extraction from `PRME` / `PRMJ` parameter UI chunks and `INFO` text fallback (keeping `PRME` strictly for parameter descriptors and `INFO` strictly for binary DSP load).
+  * Read the effect title from the 11-byte padded CString at `.ZD2` header offset `0x64` and the English description strictly from `TXE1`, stopping at the first `0x00` NUL byte (ignoring trailing build-tool garbage) and trimming whitespace.
+  * Added `Zd2Parser.isPlaceholderEffectName` rejecting `^CMN\s*\d+$` (case-insensitive) placeholder labels from ever being returned as `fullName` or `displayName`.
+- [x] **Automatic Stale `"CMN 0"` Cache Eviction, Built-In `MS-200D+` Lookup & `forceRefresh` (`lib/core/archive/hgl_metadata_cache.dart`, `lib/core/archive/hgl_archive_client.dart`):**
+  * Updated `HglMetadataCache` to ignore and strip any entry whose `displayName` matches `^CMN\s*\d+$` (case-insensitive) on `load()` and `put()`, immediately re-saving the cleaned `hgl_metadata_cache.json` when stale entries are evicted so affected stems return to unresolved state.
+  * Ensured `HglArchiveClient.resolveLocalMetadata` indexes Signal Chain's built-in `MS-200D+` catalog (`lib/catalog/zoom_ms200d_plus_catalog_data.dart` / `EffectCatalogRegistry`) with Zoom 8.3 stem suffix matching (`_BST`/`_DRV`/`_OD`/`_DST`/`_FZ`) so known `MS-200D+` stems resolve locally with zero network requests.
+  * Added `forceRefresh` (`{bool forceRefresh = false}`) to `HglArchiveClient.fetchMissingMetadata` (and `overwrite` support on `HglMetadataCache.put` / `applyMetadataToEntry`) to re-fetch and overwrite `.ZD2` `displayName` and `description` entries for all catalog items on demand.
+- [x] **Always-Accessible Refresh Names Action in Archive Browser UI (`lib/features/editor/hgl_archive_browser_dialog.dart`):**
+  * Kept the toolbar action (`hgl_fetch_metadata_button`) visible as **Fetch Full Names** (`forceRefresh: false`) when unresolved entries exist and transitioned it to an enabled **Refresh Names** (`forceRefresh: true`) button once all active-model entries have cached names.
+- [x] **Automated Verification:**
+  * Updated and expanded unit & widget tests across `test/core/zd2/zd2_parser_test.dart`, `test/core/archive/hgl_metadata_cache_test.dart`, `test/core/archive/hgl_archive_client_test.dart`, and `test/features/editor/hgl_archive_browser_dialog_test.dart` covering `0x64` + `TXE1` NUL-terminated parsing with `"CMN 0"` in `PRME`/`PRMJ`, automatic `"CMN 0"` eviction and rewrite on load, built-in `MS-200D+` local lookup, and **Fetch Full Names** -> **Refresh Names** (`forceRefresh: true`) UI flow.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **643 passing tests** (0 failures).
+
+---
+
+### 🟢 `v1.5.0` Milestone 2.3 — Full `.ZD2` Display Names & Descriptions in HGL Archive Browser
+*Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only; zero proprietary Zoom files bundled)*
+- [x] **Local Metadata Cache & Instant Local-First Resolution (`lib/core/archive/hgl_metadata_cache.dart`, `lib/core/storage/app_storage_paths.dart`, `lib/core/zd2/zd2_parser.dart`, `lib/core/archive/hgl_archive_client.dart`):**
+  * Added zero-dependency `HglEffectMetadata` and `HglMetadataCache` storing per-model resolved `displayName` and `description` atomically in `<appStorageDir>/hgl_metadata_cache.json` keyed by `<modelDir>/<STEM>`, ignoring missing, empty, or corrupt cache files gracefully.
+  * Extended `Zd2Parser.parse` / `ParsedZd2Effect` to extract full effect names from `NAME` chunks and `PRME` effect metadata (`displayName` / `fullName` / `hasResolvedName`) as well as descriptions from `TXE1`, printable text `INFO`, and `PRME` chunks while preserving binary `INFO` DSP load parsing.
+  * Wired automatic local-first metadata population (`resolveLocalMetadata`) on `HglArchiveClient.fetchCatalog` with zero extra HTTP calls — checking `hgl_metadata_cache.json`, local custom-effects `.ZD2` binaries (`Zd2Parser.parse`), and built-in `EffectCatalogRegistry` entries — and updated/persisted cache entries whenever effects are downloaded via `downloadEffect`.
+  * Added throttled `HglArchiveClient.fetchMissingMetadata(target, entries, {concurrency = 4, onProgress})` fetching `ZDLF/<STEM>.ZIP` (with `.zip`/`.ZIP` HTTP `404` fallback) strictly for unresolved stems, extracting `.ZD2` in memory via `SimpleZipReader` + `Zd2Parser` without writing `.ZD2` files into the custom-effects library, and persisting `hgl_metadata_cache.json`.
+- [x] **Archive Browser UI Enrichment & Fetch Full Names Toolbar (`lib/features/editor/hgl_archive_browser_dialog.dart`, `lib/core/archive/hgl_catalog.dart`):**
+  * Displayed resolved full `displayName` prominently alongside a monospace `<STEM>` badge (`hgl_stem_badge_<STEM>`) and subtle description subtitle (`hgl_entry_description_<STEM>`), and extended live search filtering across `displayName`, `stem`, and `description`.
+  * Added the **Fetch Full Names** (`hgl_fetch_metadata_button`) toolbar action when any active-model catalog entries lack cached full names, surfacing live progress (`Fetching names X of N...`) via `hgl_metadata_progress_banner` and disabling cleanly once all entries are resolved.
+- [x] **Automated Verification:**
+  * Added unit & widget tests across `test/core/archive/hgl_metadata_cache_test.dart`, `test/core/archive/hgl_archive_client_test.dart`, `test/core/zd2/zd2_parser_test.dart`, and `test/features/editor/hgl_archive_browser_dialog_test.dart` covering `hgl_metadata_cache.json` persistence & corruption tolerance, zero-HTTP local `.ZD2` / `EffectCatalogRegistry` resolution, throttled `fetchMissingMetadata` (including `.zip`/`.ZIP` `404` fallback and verifying uncached `.ZD2` files are never added to `CustomEffectRepository`), search by resolved full name/description, and live UI progress + clean button disablement.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **640 passing tests** (0 failures).
+
+---
 
 ### 🟢 `v1.5.0` Milestone 2.2 — Lenient JSON `HGL_AllZDL.lst` Parser & `ZDLF/` Case-Insensitive Archive Fallback
 *Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only)*

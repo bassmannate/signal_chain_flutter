@@ -11,6 +11,7 @@ class AppStoragePaths {
   final Directory zd2BackupsDir;
   final Directory zicBackupsDir;
   final File preferencesFile;
+  final File hglMetadataCacheFile;
 
   const AppStoragePaths._({
     required this.storageRoot,
@@ -21,11 +22,12 @@ class AppStoragePaths {
     required this.zd2BackupsDir,
     required this.zicBackupsDir,
     required this.preferencesFile,
+    required this.hglMetadataCacheFile,
   });
 
   /// Constructs [AppStoragePaths] with `presets/`, `setlists/`,
   /// `custom_effects/`, `backups/flst_seq/`, `backups/zd2/`, `backups/zic/`,
-  /// and `preferences.json` located under [root].
+  /// `preferences.json`, and `hgl_metadata_cache.json` located under [root].
   factory AppStoragePaths.fromRoot(Directory root) {
     final normalizedPath = _stripTrailingSeparators(root.path);
     final normalizedRoot = Directory(normalizedPath);
@@ -45,6 +47,9 @@ class AppStoragePaths {
         '$normalizedPath${sep}backups${sep}zic',
       ),
       preferencesFile: File('$normalizedPath${sep}preferences.json'),
+      hglMetadataCacheFile: File(
+        '$normalizedPath${sep}hgl_metadata_cache.json',
+      ),
     );
   }
 

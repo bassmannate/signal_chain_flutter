@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../models/device_family.dart';
+import '../../protocols/catalogs/effect_catalog.dart';
+import '../../protocols/catalogs/zoom_ms_plus_catalog.dart';
 import '../diagnostics/app_diagnostics_log.dart';
 import '../import/simple_zip_reader.dart';
 import '../storage/app_storage_paths.dart';
@@ -10,8 +13,10 @@ import '../storage/custom_effect_repository.dart';
 import '../storage/file_system_custom_effect_repository.dart';
 import '../zd2/zd2_parser.dart';
 import 'hgl_catalog.dart';
+import 'hgl_metadata_cache.dart';
 
 export 'hgl_catalog.dart' show HglArchiveErrorKind, HglArchiveException;
+export 'hgl_metadata_cache.dart' show HglEffectMetadata, HglMetadataCache;
 
 /// Immutable HTTP response returned by [HglHttpTransport.get].
 class HglHttpResponse {
@@ -295,6 +300,7 @@ class HglArchiveClient {
   final HglHttpTransport _transport;
   final bool _ownsTransport;
   final CustomEffectRepository customEffectRepository;
+  final HglMetadataCache metadataCache;
   final Duration connectionTimeout;
   final Duration requestTimeout;
   final AppDiagnosticsLog? diagnosticsLog;
@@ -304,6 +310,7 @@ class HglArchiveClient {
     Uri? baseUri,
     HglHttpTransport? transport,
     required this.customEffectRepository,
+    HglMetadataCache? metadataCache,
     this.connectionTimeout = DartIoHglHttpTransport.defaultConnectionTimeout,
     this.requestTimeout = DartIoHglHttpTransport.defaultRequestTimeout,
     this.diagnosticsLog,
@@ -318,12 +325,34 @@ class HglArchiveClient {
              defaultRequestTimeout: requestTimeout,
            ),
        _ownsTransport = transport == null,
+       metadataCache =
+           metadataCache ?? _defaultMetadataCacheFor(customEffectRepository),
        _clock = clock ?? DateTime.now;
+
+  static HglMetadataCache _defaultMetadataCacheFor(
+    CustomEffectRepository repository,
+  ) {
+    if (repository is FileSystemCustomEffectRepository) {
+      final parentDir = repository.storageFile.parent;
+      final normalized = parentDir.path.replaceAll('\\', '/');
+      final lastSlash = normalized.lastIndexOf('/');
+      final baseName = lastSlash == -1
+          ? normalized
+          : normalized.substring(lastSlash + 1);
+      final targetDir = baseName.toLowerCase() == 'custom_effects'
+          ? parentDir.parent
+          : parentDir;
+      return HglMetadataCache.inDirectory(targetDir);
+    }
+    return HglMetadataCache.inMemory();
+  }
 
   /// Creates an [HglArchiveClient] writing directly into [customEffectsDirectory]
   /// via [FileSystemCustomEffectRepository] (matching manual `.ZD2`/`.ZIP` import).
   factory HglArchiveClient.forDirectory({
     required Directory customEffectsDirectory,
+    File? metadataCacheFile,
+    HglMetadataCache? metadataCache,
     Uri? baseUri,
     HglHttpTransport? transport,
     Duration connectionTimeout =
@@ -338,6 +367,11 @@ class HglArchiveClient {
       customEffectRepository: FileSystemCustomEffectRepository.inDirectory(
         customEffectsDirectory,
       ),
+      metadataCache:
+          metadataCache ??
+          (metadataCacheFile != null
+              ? HglMetadataCache(file: metadataCacheFile)
+              : null),
       connectionTimeout: connectionTimeout,
       requestTimeout: requestTimeout,
       diagnosticsLog: diagnosticsLog,
@@ -353,6 +387,7 @@ class HglArchiveClient {
     Map<String, String>? environment,
     String? operatingSystem,
     Directory? systemTemp,
+    HglMetadataCache? metadataCache,
     Uri? baseUri,
     HglHttpTransport? transport,
     Duration connectionTimeout =
@@ -369,6 +404,8 @@ class HglArchiveClient {
     );
     return HglArchiveClient.forDirectory(
       customEffectsDirectory: paths.customEffectsDir,
+      metadataCache:
+          metadataCache ?? HglMetadataCache(file: paths.hglMetadataCacheFile),
       baseUri: baseUri,
       transport: transport,
       connectionTimeout: connectionTimeout,
@@ -378,7 +415,69 @@ class HglArchiveClient {
     );
   }
 
-  /// Fetches and parses `<MODEL_DIR>/HGL_AllZDL.lst` for [target].
+  /// Applies [metadata] to [entry], filling missing `displayName` (or replacing
+  /// a raw stem-only / placeholder label) and `description`.
+  ///
+  /// Never overwrites a human-readable `displayName` with a stem-identical
+  /// string (`displayName.toUpperCase() == stem.toUpperCase()`).
+  ///
+  /// When [overwrite] is `true` (used by `forceRefresh`), replaces existing
+  /// `displayName` (when [metadata] supplies a non-stem-identical name) and
+  /// `description` fields with the freshly resolved values.
+  static HglCatalogEntry applyMetadataToEntry(
+    HglCatalogEntry entry,
+    HglEffectMetadata? metadata, {
+    bool overwrite = false,
+  }) {
+    if (metadata == null || metadata.isEmpty) return entry;
+
+    String? nextDisplayName = entry.displayName;
+    if (metadata.hasDisplayName &&
+        !HglMetadataCache.isStemIdenticalDisplayName(
+          metadata.displayName,
+          entry.normalizedStem,
+        )) {
+      final current = entry.displayName?.trim();
+      if (overwrite ||
+          current == null ||
+          current.isEmpty ||
+          current.toUpperCase() == entry.normalizedStem ||
+          HglMetadataCache.isInvalidDisplayName(current)) {
+        nextDisplayName = metadata.displayName!.trim();
+      }
+    }
+
+    String? nextDescription = entry.description;
+    if (overwrite) {
+      nextDescription = metadata.hasDescription
+          ? metadata.description!.trim()
+          : null;
+    } else if (metadata.hasDescription && !entry.hasDescription) {
+      nextDescription = metadata.description!.trim();
+    }
+
+    if (nextDisplayName == entry.displayName &&
+        nextDescription == entry.description) {
+      return entry;
+    }
+
+    return HglCatalogEntry(
+      stem: entry.stem,
+      zipFileName: entry.zipFileName,
+      effectId: entry.effectId,
+      category: entry.category,
+      version: entry.version,
+      displayName: nextDisplayName,
+      description: nextDescription,
+      sourceUrl: entry.sourceUrl,
+      extraColumns: entry.extraColumns,
+    );
+  }
+
+  /// Fetches and parses `<MODEL_DIR>/HGL_AllZDL.lst` for [target], enriching
+  /// entries via instant local-first metadata resolution (cache, local custom
+  /// `.ZD2` library, and built-in [EffectCatalogRegistry]) with zero extra HTTP
+  /// calls.
   Future<HglCatalog> fetchCatalog(HglArchiveTarget target) async {
     final uri = target.catalogIndexUri(baseUri: baseUri);
     diagnosticsLog?.info(
@@ -388,19 +487,581 @@ class HglArchiveClient {
 
     final response = await _getRequired(uri);
     final rawText = utf8.decode(response.bodyBytes, allowMalformed: true);
-    final entries = HglCatalogParser.parseLines(rawText, sourceUri: uri);
+    final rawEntries = HglCatalogParser.parseLines(rawText, sourceUri: uri);
+    final localMetadata = await resolveLocalMetadata(target, rawEntries);
+    final enrichedEntries = [
+      for (final entry in rawEntries)
+        applyMetadataToEntry(entry, localMetadata[entry.normalizedStem]),
+    ];
 
     diagnosticsLog?.info(
       logCategory,
-      'Parsed ${entries.length} catalog entries for ${target.displayName}.',
+      'Parsed ${enrichedEntries.length} catalog entries for ${target.displayName} '
+      '(${localMetadata.length} locally resolved).',
     );
 
     return HglCatalog(
       target: target,
-      entries: entries,
+      entries: enrichedEntries,
       sourceUri: uri,
       fetchedAt: _clock().toUtc(),
     );
+  }
+
+  /// Resolves per-stem display names and descriptions for [entries] under
+  /// [target] without making any network calls:
+  /// 1. Existing entries in [metadataCache] (`hgl_metadata_cache.json`).
+  /// 2. Local custom-effects library ([customEffectRepository] via
+  ///    [Zd2Parser.parse] on stored `.ZD2` binaries, falling back to stored
+  ///    entry metadata).
+  /// 3. Signal Chain's built-in [EffectCatalogRegistry].
+  ///
+  /// Any newly discovered metadata is persisted into [metadataCache].
+  Future<Map<String, HglEffectMetadata>> resolveLocalMetadata(
+    HglArchiveTarget target,
+    List<HglCatalogEntry> entries,
+  ) async {
+    await metadataCache.load();
+    if (entries.isEmpty) {
+      return const {};
+    }
+
+    final localByStem = await _indexLocalCustomEffectsByStem();
+    final builtInLookup = _buildBuiltInCatalogLookup(target);
+
+    final resolved = <String, HglEffectMetadata>{};
+    bool cacheDirty = false;
+    final now = _clock().toUtc();
+
+    for (final entry in entries) {
+      final stem = entry.normalizedStem;
+      if (stem.isEmpty || resolved.containsKey(stem)) continue;
+
+      HglEffectMetadata? meta = metadataCache.get(target.directoryName, stem);
+
+      // 1. Direct 32-bit effectId match against built-in MS+ catalogs
+      //    (selected target.deviceFamily first, then cross-family MS+ fallback).
+      if (entry.effectId != null) {
+        final idDef = builtInLookup.lookupByEffectId(
+          entry.effectId,
+          preferredFamily: target.deviceFamily,
+        );
+        if (idDef != null) {
+          final catName = _sanitizeDisplayNameForStem(idDef.name, stem);
+          final catDesc = idDef.description?.trim();
+          final idMeta = HglEffectMetadata(
+            displayName: catName,
+            description: (catDesc != null && catDesc.isNotEmpty)
+                ? catDesc
+                : null,
+            updatedAt: now,
+          );
+          if (!idMeta.isEmpty) {
+            // Prefer built-in effectId human name while keeping any cached
+            // TXE1 description.
+            final next = meta != null
+                ? HglEffectMetadata(
+                    displayName: idMeta.hasDisplayName
+                        ? idMeta.displayName
+                        : meta.displayName,
+                    description: meta.hasDescription
+                        ? meta.description
+                        : idMeta.description,
+                    updatedAt: now,
+                  )
+                : idMeta;
+            if (metadataCache.put(target.directoryName, stem, next)) {
+              cacheDirty = true;
+            }
+            meta = metadataCache.get(target.directoryName, stem) ?? next;
+          }
+        }
+      }
+
+      // 2. Local custom-effects library (.ZD2 binary parsed via Zd2Parser.parse
+      //    with 32-bit effectId catalog lookup, falling back to stored entry metadata).
+      if (meta == null || !meta.hasDisplayName || !meta.hasDescription) {
+        final localEntry = localByStem[stem];
+        if (localEntry != null) {
+          final localMeta = await _extractLocalCustomEffectMetadata(
+            localEntry,
+            target: target,
+            stem: stem,
+            builtInLookup: builtInLookup,
+            catalogEffectId: entry.effectId,
+            updatedAt: now,
+          );
+          if (localMeta != null && !localMeta.isEmpty) {
+            final next = meta != null ? meta.mergeWith(localMeta) : localMeta;
+            if (metadataCache.put(target.directoryName, stem, next)) {
+              cacheDirty = true;
+            }
+            meta = metadataCache.get(target.directoryName, stem) ?? next;
+          }
+        }
+      }
+
+      // 3. Built-in Signal Chain EffectCatalogRegistry stem/name fallback.
+      if (meta == null || !meta.hasDisplayName || !meta.hasDescription) {
+        final catalogDef = builtInLookup.lookupByStem(stem);
+        if (catalogDef != null) {
+          final catName = _sanitizeDisplayNameForStem(catalogDef.name, stem);
+          final catDesc = catalogDef.description?.trim();
+          final catMeta = HglEffectMetadata(
+            displayName: catName,
+            description: (catDesc != null && catDesc.isNotEmpty)
+                ? catDesc
+                : null,
+            updatedAt: now,
+          );
+          if (!catMeta.isEmpty) {
+            // Preserve existing cache/local .ZD2 fields; only fill missing ones
+            // from the built-in catalog fallback.
+            final next = meta != null ? catMeta.mergeWith(meta) : catMeta;
+            if (metadataCache.put(target.directoryName, stem, next)) {
+              cacheDirty = true;
+            }
+            meta = metadataCache.get(target.directoryName, stem) ?? next;
+          }
+        }
+      }
+
+      if (meta != null && !meta.isEmpty) {
+        resolved[stem] = meta;
+      }
+    }
+
+    if (cacheDirty) {
+      try {
+        await metadataCache.save();
+      } catch (e) {
+        diagnosticsLog?.warn(
+          logCategory,
+          'Failed to persist local HGL metadata cache: $e',
+        );
+      }
+    }
+
+    return Map<String, HglEffectMetadata>.unmodifiable(resolved);
+  }
+
+  /// Fetches `ZDLF/<STEM>.ZIP` (with `.zip`/`.ZIP` HTTP `404` fallback) for
+  /// stems in [entries] missing cached metadata (or ALL deduplicated catalog
+  /// items when [forceRefresh] is `true`, overwriting cached `displayName` and
+  /// `description` entries), extracts `.ZD2` in memory via [SimpleZipReader] +
+  /// [Zd2Parser.parse] WITHOUT saving `.ZD2` files into
+  /// [customEffectRepository], updates and persists `hgl_metadata_cache.json`,
+  /// and reports incremental progress via [onProgress].
+  Future<Map<String, HglEffectMetadata>> fetchMissingMetadata(
+    HglArchiveTarget target,
+    List<HglCatalogEntry> entries, {
+    int concurrency = 4,
+    bool forceRefresh = false,
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    final effectiveConcurrency = concurrency < 1 ? 1 : concurrency;
+    final resolved = Map<String, HglEffectMetadata>.from(
+      await resolveLocalMetadata(target, entries),
+    );
+
+    final targetEntries = <HglCatalogEntry>[];
+    final seenStems = <String>{};
+    for (final entry in entries) {
+      final stem = entry.normalizedStem;
+      if (stem.isEmpty || !seenStems.add(stem)) continue;
+      if (forceRefresh || _needsMetadataFetch(entry, resolved[stem])) {
+        targetEntries.add(entry);
+      }
+    }
+
+    final total = targetEntries.length;
+    if (total == 0) {
+      onProgress?.call(0, 0);
+      return Map<String, HglEffectMetadata>.unmodifiable(resolved);
+    }
+
+    diagnosticsLog?.info(
+      logCategory,
+      '${forceRefresh ? 'Force-refreshing' : 'Fetching missing'} metadata for '
+      '$total/${seenStems.length} ${target.displayName} entries '
+      '(concurrency=$effectiveConcurrency).',
+    );
+    onProgress?.call(0, total);
+
+    final builtInLookup = _buildBuiltInCatalogLookup(target);
+    int nextIndex = 0;
+    int completed = 0;
+    bool cacheDirty = false;
+
+    Future<void> worker() async {
+      while (true) {
+        final idx = nextIndex;
+        if (idx >= total) return;
+        nextIndex = idx + 1;
+
+        final entry = targetEntries[idx];
+        final stem = entry.normalizedStem;
+        try {
+          final fetchedMeta = await _fetchSingleEntryMetadata(
+            target,
+            entry,
+            builtInLookup: builtInLookup,
+          );
+          if (fetchedMeta != null && !fetchedMeta.isEmpty) {
+            if (forceRefresh) {
+              final existing = resolved[stem];
+              final nextMeta =
+                  (!fetchedMeta.hasDisplayName &&
+                      existing != null &&
+                      existing.hasDisplayName)
+                  ? HglEffectMetadata(
+                      displayName: existing.displayName!.trim(),
+                      description: fetchedMeta.hasDescription
+                          ? fetchedMeta.description!.trim()
+                          : null,
+                      updatedAt: fetchedMeta.updatedAt ?? existing.updatedAt,
+                    )
+                  : fetchedMeta;
+              resolved[stem] = nextMeta;
+              if (metadataCache.put(
+                target.directoryName,
+                stem,
+                nextMeta,
+                overwrite: true,
+              )) {
+                cacheDirty = true;
+              }
+            } else {
+              final existing = resolved[stem];
+              final merged = existing != null
+                  ? existing.mergeWith(fetchedMeta)
+                  : fetchedMeta;
+              resolved[stem] = merged;
+              if (metadataCache.put(target.directoryName, stem, merged)) {
+                cacheDirty = true;
+              }
+            }
+          }
+        } catch (e) {
+          diagnosticsLog?.warn(
+            logCategory,
+            'Skipping metadata for ${target.displayName}/$stem: $e',
+          );
+        } finally {
+          completed++;
+          onProgress?.call(completed, total);
+        }
+      }
+    }
+
+    final workerCount = effectiveConcurrency < total
+        ? effectiveConcurrency
+        : total;
+    await Future.wait(
+      List<Future<void>>.generate(workerCount, (_) => worker()),
+    );
+
+    if (cacheDirty) {
+      try {
+        await metadataCache.save();
+      } catch (e) {
+        diagnosticsLog?.warn(
+          logCategory,
+          'Failed to persist HGL metadata cache: $e',
+        );
+      }
+    }
+
+    return Map<String, HglEffectMetadata>.unmodifiable(resolved);
+  }
+
+  static bool _needsMetadataFetch(
+    HglCatalogEntry entry,
+    HglEffectMetadata? cached,
+  ) {
+    final normStem = entry.normalizedStem;
+    if (cached != null &&
+        cached.hasDisplayName &&
+        !HglMetadataCache.isStemIdenticalDisplayName(
+          cached.displayName,
+          normStem,
+        )) {
+      return false;
+    }
+    if (entry.hasDisplayName &&
+        !HglMetadataCache.isInvalidDisplayName(entry.displayName) &&
+        !HglMetadataCache.isStemIdenticalDisplayName(
+          entry.displayName,
+          normStem,
+        )) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<HglEffectMetadata?> _fetchSingleEntryMetadata(
+    HglArchiveTarget target,
+    HglCatalogEntry entry, {
+    required _BuiltInCatalogLookup builtInLookup,
+  }) async {
+    final stem = entry.stem.trim();
+    final primaryUri = _resolvePreferredZd2Uri(target, entry);
+    final zd2Fetch = await _getZd2ArchiveWithCaseFallback(primaryUri);
+    final extractedFiles = _extractZipOrThrow(
+      zd2Fetch.response.bodyBytes,
+      zd2Fetch.resolvedUri,
+      label: entry.zipFileName,
+    );
+
+    final zd2Item = _selectMatchingFile(
+      extractedFiles,
+      expectedStem: stem,
+      extension: '.zd2',
+    );
+    if (zd2Item == null || zd2Item.bytes.isEmpty) {
+      return null;
+    }
+
+    final extractedStem = CustomEffectEntry.extractStem(zd2Item.baseName);
+    final zd2FileName = extractedStem.toUpperCase() == stem.toUpperCase()
+        ? '$stem.ZD2'
+        : zd2Item.baseName;
+    final parsed = Zd2Parser.parse(
+      Uint8List.fromList(zd2Item.bytes),
+      sourceFilename: zd2FileName,
+    );
+    return _metadataFromParsedZd2(
+      parsed,
+      target: target,
+      stem: entry.normalizedStem,
+      builtInLookup: builtInLookup,
+      catalogEffectId: entry.effectId,
+      updatedAt: _clock().toUtc(),
+    );
+  }
+
+  HglEffectMetadata _metadataFromParsedZd2(
+    ParsedZd2Effect parsed, {
+    required HglArchiveTarget target,
+    required String stem,
+    _BuiltInCatalogLookup? builtInLookup,
+    int? catalogEffectId,
+    DateTime? updatedAt,
+  }) {
+    final lookup = builtInLookup ?? _buildBuiltInCatalogLookup(target);
+    final catalogDef =
+        lookup.lookupByEffectId(
+          parsed.intEffectId,
+          preferredFamily: target.deviceFamily,
+        ) ??
+        lookup.lookupByEffectId(
+          catalogEffectId,
+          preferredFamily: target.deviceFamily,
+        );
+
+    final catalogName = _sanitizeDisplayNameForStem(catalogDef?.name, stem);
+    final chunkName = _sanitizeDisplayNameForStem(parsed.fullName, stem);
+    final headerName = parsed.hasResolvedName
+        ? _sanitizeDisplayNameForStem(parsed.name, stem)
+        : null;
+    final bestName = catalogName ?? chunkName ?? headerName;
+
+    final rawDesc = parsed.description?.trim();
+    return HglEffectMetadata(
+      displayName: bestName,
+      description: (rawDesc != null && rawDesc.isNotEmpty) ? rawDesc : null,
+      updatedAt: updatedAt ?? _clock().toUtc(),
+    );
+  }
+
+  Future<Map<String, CustomEffectEntry>> _indexLocalCustomEffectsByStem() async {
+    try {
+      final entries = await customEffectRepository.loadAll();
+      final byStem = <String, CustomEffectEntry>{};
+      for (final entry in entries) {
+        final src = entry.sourceFilename?.trim();
+        if (src == null || src.isEmpty) continue;
+        final stem = CustomEffectEntry.extractStem(src).trim().toUpperCase();
+        if (stem.isEmpty) continue;
+        final existing = byStem[stem];
+        if (existing == null ||
+            (existing.generationTag != 'zoomMsPlus' &&
+                entry.generationTag == 'zoomMsPlus')) {
+          byStem[stem] = entry;
+        }
+      }
+      return byStem;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<HglEffectMetadata?> _extractLocalCustomEffectMetadata(
+    CustomEffectEntry localEntry, {
+    required HglArchiveTarget target,
+    required String stem,
+    required _BuiltInCatalogLookup builtInLookup,
+    int? catalogEffectId,
+    required DateTime updatedAt,
+  }) async {
+    HglEffectMetadata? parsedMeta;
+    try {
+      final rawBytes = await customEffectRepository.loadBinary(
+        localEntry.effectId,
+        generationTag: localEntry.generationTag,
+      );
+      if (rawBytes != null && rawBytes.isNotEmpty) {
+        final parsed = Zd2Parser.parse(
+          rawBytes,
+          sourceFilename: localEntry.sourceFilename,
+        );
+        parsedMeta = _metadataFromParsedZd2(
+          parsed,
+          target: target,
+          stem: stem,
+          builtInLookup: builtInLookup,
+          catalogEffectId: catalogEffectId,
+          updatedAt: updatedAt,
+        );
+      }
+    } catch (_) {
+      // Fall back to stored CustomEffectEntry fields below.
+    }
+
+    final catalogByLocalId = builtInLookup.lookupByEffectIdString(
+      localEntry.effectId,
+      preferredFamily: target.deviceFamily,
+    );
+    final fallbackName =
+        _sanitizeDisplayNameForStem(catalogByLocalId?.name, stem) ??
+        _sanitizeDisplayNameForStem(localEntry.name, stem);
+    final fallbackDesc = localEntry.description?.trim();
+    final fallbackMeta = HglEffectMetadata(
+      displayName: fallbackName,
+      description:
+          (fallbackDesc != null && fallbackDesc.isNotEmpty) ? fallbackDesc : null,
+      updatedAt: updatedAt,
+    );
+
+    if (parsedMeta != null && !parsedMeta.isEmpty) {
+      return fallbackMeta.mergeWith(parsedMeta);
+    }
+    return fallbackMeta.isEmpty ? null : fallbackMeta;
+  }
+
+  static String? _sanitizeDisplayNameForStem(String? raw, String stem) {
+    final cleaned = _sanitizeCatalogName(raw);
+    if (cleaned == null) return null;
+    if (HglMetadataCache.isStemIdenticalDisplayName(cleaned, stem)) {
+      return null;
+    }
+    return cleaned;
+  }
+
+  static String? _sanitizeCatalogName(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    if (Zd2Parser.isPlaceholderEffectName(trimmed)) return null;
+    if (trimmed.startsWith('Custom (0x') ||
+        trimmed.startsWith('Unknown Effect (') ||
+        trimmed.startsWith('Unknown (0x') ||
+        trimmed == 'Custom Effect') {
+      return null;
+    }
+    return trimmed;
+  }
+
+  static _BuiltInCatalogLookup _buildBuiltInCatalogLookup(
+    HglArchiveTarget target,
+  ) {
+    EffectCatalogRegistry.ensureInitialized();
+    const msPlusFamilies = [
+      DeviceFamily.zoomMs60bPlus,
+      DeviceFamily.zoomMs50gPlus,
+      DeviceFamily.zoomMs70cdrPlus,
+      DeviceFamily.zoomMs200dPlus,
+    ];
+    final families = <DeviceFamily>[
+      if (target.deviceFamily != null &&
+          msPlusFamilies.contains(target.deviceFamily))
+        target.deviceFamily!,
+      for (final f in msPlusFamilies)
+        if (f != target.deviceFamily) f,
+    ];
+
+    final byFamilyAndEffectId = <(DeviceFamily, int), EffectDefinition>{};
+    final byEffectIdFallback = <int, EffectDefinition>{};
+    final bySourceStem = <String, EffectDefinition>{};
+    final byAlphaNumName = <String, EffectDefinition>{};
+
+    void indexDefinition(
+      EffectDefinition def, {
+      DeviceFamily? indexFamily,
+      bool includeInEffectIdIndex = true,
+    }) {
+      if (def.origin == EffectOrigin.unknown) return;
+      final intId = def.intEffectId & 0xFFFFFFFF;
+      if (intId == 0) return;
+      final cleanName = _sanitizeCatalogName(def.name);
+      if (cleanName == null) return;
+
+      if (includeInEffectIdIndex) {
+        final effectiveFamily = indexFamily ?? def.deviceFamily;
+        byFamilyAndEffectId.putIfAbsent((effectiveFamily, intId), () => def);
+        byEffectIdFallback.putIfAbsent(intId, () => def);
+      }
+
+      final src = def.sourceFilename?.trim();
+      if (src != null && src.isNotEmpty) {
+        final srcStem = CustomEffectEntry.extractStem(src).trim().toUpperCase();
+        if (srcStem.isNotEmpty) {
+          bySourceStem.putIfAbsent(srcStem, () => def);
+        }
+      }
+
+      final token = _normalizeAlphaNum(cleanName);
+      if (token.isNotEmpty) {
+        byAlphaNumName.putIfAbsent(token, () => def);
+      }
+    }
+
+    for (final family in families) {
+      for (final def in ZoomMsPlusCatalog.effectsForFamily(family)) {
+        indexDefinition(def, indexFamily: family);
+      }
+      for (final def in EffectCatalogRegistry.getEffectsForFamily(family)) {
+        indexDefinition(def, indexFamily: family);
+      }
+    }
+
+    for (final registered in EffectCatalogRegistry.getRegisteredCustomEffects()) {
+      indexDefinition(
+        registered.definition,
+        includeInEffectIdIndex: false,
+      );
+    }
+
+    return _BuiltInCatalogLookup(
+      byFamilyAndEffectId: byFamilyAndEffectId,
+      byEffectIdFallback: byEffectIdFallback,
+      bySourceStem: bySourceStem,
+      byAlphaNumName: byAlphaNumName,
+    );
+  }
+
+  static String _normalizeAlphaNum(String raw) {
+    final buf = StringBuffer();
+    for (int i = 0; i < raw.length; i++) {
+      final c = raw.codeUnitAt(i);
+      if (c >= 0x30 && c <= 0x39) {
+        buf.writeCharCode(c);
+      } else if (c >= 0x41 && c <= 0x5A) {
+        buf.writeCharCode(c);
+      } else if (c >= 0x61 && c <= 0x7A) {
+        buf.writeCharCode(c - 0x20);
+      }
+    }
+    return buf.toString();
   }
 
   /// Convenience wrapper around [downloadEffect] accepting a bare effect [stem].
@@ -494,11 +1155,29 @@ class HglArchiveClient {
     //    treat HTTP 404 on both as a non-fatal missing icon.
     final iconProbe = await _probeCompanionZic(target: target, stem: stem);
 
-    // 4. Save auto-paired .ZD2 (and .ZIC when retrieved) into customEffectRepository.
+    // 4. Resolve human-readable display metadata via built-in 32-bit effectId
+    //    lookup + parsed .ZD2, then save auto-paired .ZD2 (and .ZIC when retrieved)
+    //    into customEffectRepository.
+    final builtInLookup = _buildBuiltInCatalogLookup(target);
+    final now = _clock().toUtc();
+    final downloadedMeta = _metadataFromParsedZd2(
+      parsed,
+      target: target,
+      stem: entry.normalizedStem,
+      builtInLookup: builtInLookup,
+      catalogEffectId: entry.effectId,
+      updatedAt: now,
+    );
+
     var customEntry = CustomEffectEntry.fromParsedZd2(
       parsed,
-      importedAt: _clock().toUtc(),
+      importedAt: now,
     );
+    if (!parsed.hasResolvedName && downloadedMeta.hasDisplayName) {
+      customEntry = customEntry.copyWith(
+        name: downloadedMeta.displayName!.trim(),
+      );
+    }
 
     String? savedZicFileName;
     if (iconProbe.zicBytes != null && iconProbe.zicBytes!.isNotEmpty) {
@@ -542,6 +1221,27 @@ class HglArchiveClient {
       );
     }
 
+    // 5. Update and persist resolved .ZD2 metadata in hgl_metadata_cache.json.
+    if (!downloadedMeta.isEmpty) {
+      try {
+        await metadataCache.load();
+        if (metadataCache.put(
+          target.directoryName,
+          entry.normalizedStem,
+          downloadedMeta,
+        )) {
+          await metadataCache.save();
+        }
+      } catch (e) {
+        diagnosticsLog?.warn(
+          logCategory,
+          'Failed to persist HGL metadata cache after downloading "$stem": $e',
+        );
+      }
+    }
+
+    final enrichedCatalogEntry = applyMetadataToEntry(entry, downloadedMeta);
+
     diagnosticsLog?.info(
       logCategory,
       'Saved "$zd2FileName" (${parsed.effectId}, "${parsed.name}")'
@@ -550,7 +1250,7 @@ class HglArchiveClient {
 
     return HglEffectDownloadResult(
       target: target,
-      catalogEntry: entry,
+      catalogEntry: enrichedCatalogEntry,
       parsedEffect: parsed,
       savedEntry: customEntry,
       zd2FileName: zd2FileName,
@@ -935,5 +1635,96 @@ class HglArchiveClient {
       }
     }
     return firstWithExtension;
+  }
+}
+
+class _BuiltInCatalogLookup {
+  static const Map<String, String> _suffixExpansions = {
+    'BST': 'BOOST',
+    'DRV': 'DRIVE',
+    'OD': 'OVERDRIVE',
+    'DST': 'DIST',
+    'FZ': 'FUZZ',
+    'FUZ': 'FUZZ',
+    'CMP': 'COMP',
+    'LIM': 'LIMITER',
+    'NG': 'NOISEGATE',
+  };
+
+  final Map<(DeviceFamily, int), EffectDefinition> byFamilyAndEffectId;
+  final Map<int, EffectDefinition> byEffectIdFallback;
+  final Map<String, EffectDefinition> bySourceStem;
+  final Map<String, EffectDefinition> byAlphaNumName;
+
+  const _BuiltInCatalogLookup({
+    required this.byFamilyAndEffectId,
+    required this.byEffectIdFallback,
+    required this.bySourceStem,
+    required this.byAlphaNumName,
+  });
+
+  /// Looks up a built-in MS+ catalog entry by 32-bit [effectId], checking
+  /// [preferredFamily] first before falling back across all MS+ catalogs.
+  EffectDefinition? lookupByEffectId(
+    int? effectId, {
+    DeviceFamily? preferredFamily,
+  }) {
+    if (effectId == null || effectId <= 0) return null;
+    final id = effectId & 0xFFFFFFFF;
+    if (preferredFamily != null) {
+      final familyMatch = byFamilyAndEffectId[(preferredFamily, id)];
+      if (familyMatch != null) return familyMatch;
+    }
+    return byEffectIdFallback[id];
+  }
+
+  /// Looks up a built-in MS+ catalog entry by hex or decimal [rawEffectId].
+  EffectDefinition? lookupByEffectIdString(
+    String? rawEffectId, {
+    DeviceFamily? preferredFamily,
+  }) {
+    final parsed = HglCatalogParser.parseEffectId(rawEffectId);
+    if (parsed == null) return null;
+    return lookupByEffectId(parsed, preferredFamily: preferredFamily);
+  }
+
+  EffectDefinition? lookupByStem(String normalizedStem) {
+    final direct = bySourceStem[normalizedStem];
+    if (direct != null) return direct;
+
+    final token = HglArchiveClient._normalizeAlphaNum(normalizedStem);
+    if (token.isEmpty) return null;
+
+    final exact = byAlphaNumName[token];
+    if (exact != null) return exact;
+
+    // Try expanding common 8.3 Zoom stem suffixes (e.g. FAT_BST -> FATBOOST,
+    // GOLD_DRV -> GOLDDRIVE, BLUE_OD -> BLUEOVERDRIVE, LEAD_DST -> LEADDIST).
+    final parts = normalizedStem
+        .split(RegExp(r'[_\-\s]+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.length >= 2) {
+      final lastExpansion = _suffixExpansions[parts.last];
+      if (lastExpansion != null) {
+        final expanded = [
+          ...parts.sublist(0, parts.length - 1),
+          lastExpansion,
+        ].join();
+        final match = byAlphaNumName[HglArchiveClient._normalizeAlphaNum(expanded)];
+        if (match != null) return match;
+      }
+    }
+
+    for (final entry in _suffixExpansions.entries) {
+      if (token.length > entry.key.length && token.endsWith(entry.key)) {
+        final expandedToken =
+            '${token.substring(0, token.length - entry.key.length)}${entry.value}';
+        final match = byAlphaNumName[expandedToken];
+        if (match != null) return match;
+      }
+    }
+
+    return null;
   }
 }

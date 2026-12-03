@@ -29,6 +29,9 @@ Uint8List _buildSyntheticZd2({
   required int effectId,
   required String name,
   String groupName = 'REVERB',
+  String? fullNameChunk,
+  String? descriptionText,
+  bool useInfoChunkForDescription = false,
 }) {
   final header = Uint8List(0x80);
   final bd = ByteData.sublistView(header);
@@ -63,13 +66,26 @@ Uint8List _buildSyntheticZd2({
   );
 
   final builder = BytesBuilder(copy: false)..add(header);
-  final secHeader = Uint8List(8);
-  secHeader.setRange(0, 4, ascii.encode('PRME'));
-  ByteData.sublistView(secHeader).setUint32(4, prmeJson.length, Endian.little);
-  builder
-    ..add(secHeader)
-    ..add(prmeJson)
-    ..add(Uint8List(16));
+  void addSection(String tag, List<int> payload) {
+    final secHeader = Uint8List(8);
+    secHeader.setRange(0, 4, ascii.encode(tag));
+    ByteData.sublistView(secHeader).setUint32(4, payload.length, Endian.little);
+    builder
+      ..add(secHeader)
+      ..add(payload);
+  }
+
+  if (fullNameChunk != null && fullNameChunk.isNotEmpty) {
+    addSection('NAME', [...utf8.encode(fullNameChunk), 0x00]);
+  }
+  if (descriptionText != null && descriptionText.isNotEmpty) {
+    addSection(
+      useInfoChunkForDescription ? 'INFO' : 'TXE1',
+      [...utf8.encode(descriptionText), 0x00],
+    );
+  }
+  addSection('PRME', prmeJson);
+  builder.add(Uint8List(16));
 
   final bytes = builder.toBytes();
   final crc = Zd2Parser.calculatePayloadChecksum(
@@ -1051,6 +1067,485 @@ void main() {
             '0x0B000777',
           ).origin,
           equals(EffectOrigin.custom),
+        );
+      },
+    );
+  });
+
+  group('HglArchiveBrowserDialog — Full Names, Descriptions & Fetch Full Names', () {
+    testWidgets(
+      'auto-resolves local .ZD2 and built-in EffectCatalogRegistry names without extra HTTP calls, shows stem badge + description, and searches by resolved full name and description',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('hgl_ui_local_meta_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+        final repo = FileSystemCustomEffectRepository.inDirectory(
+          customEffectsDir,
+        );
+
+        // Pre-seed local library with LOCAL_SHM.ZD2 containing full NAME + TXE1 description
+        final localZd2 = _buildSyntheticZd2(
+          effectId: 0x0B000811,
+          name: 'LOCAL SHM',
+          fullNameChunk: 'Local Shimmer Hall',
+          descriptionText: 'Ethereal cathedral shimmer tail.',
+        );
+        await tester.runAsync(() async {
+          final parsed = Zd2Parser.parse(
+            localZd2,
+            sourceFilename: 'LOCAL_SHM.ZD2',
+          );
+          await repo.upsert(
+            CustomEffectEntry.fromParsedZd2(parsed),
+            rawBytes: localZd2,
+          );
+        });
+
+        // Bare stem catalog (no display names in HGL_AllZDL.lst)
+        final transport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  'LOCAL_SHM.ZIP\r\n'
+                  'DYN_COMP.ZIP\r\n'
+                  'UNRES_FX.ZIP\r\n',
+                ),
+              ),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final client = HglArchiveClient.forDirectory(
+          customEffectsDirectory: customEffectsDir,
+          baseUri: testBaseUri,
+          transport: transport,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+              ),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+
+        // Only 1 HTTP call (catalog index) — local .ZD2 and built-in catalog resolved with 0 extra HTTP
+        expect(transport.requestedUris.length, equals(1));
+
+        // Prominent full displayName + <STEM> badge + subtle description subtitle
+        expect(find.text('Local Shimmer Hall'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_stem_badge_LOCAL_SHM')),
+            matching: find.text('LOCAL_SHM'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('hgl_entry_description_LOCAL_SHM')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const Key('hgl_entry_description_LOCAL_SHM')),
+              )
+              .data,
+          equals('Ethereal cathedral shimmer tail.'),
+        );
+
+        // Built-in catalog match (DYN_COMP -> "DYN Comp") + stem badge
+        expect(find.text('DYN Comp'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_stem_badge_DYN_COMP')),
+            matching: find.text('DYN_COMP'),
+          ),
+          findsOneWidget,
+        );
+
+        // Fetch Full Names button is visible & enabled because UNRES_FX lacks a full name
+        final fetchBtnFinder = find.byKey(
+          const Key('hgl_fetch_metadata_button'),
+        );
+        expect(fetchBtnFinder, findsOneWidget);
+        expect(find.text('Fetch Full Names'), findsOneWidget);
+        expect(
+          tester.widget<ButtonStyleButton>(fetchBtnFinder).onPressed,
+          isNotNull,
+        );
+
+        // Search by resolved full name ('Shimmer Hall')
+        await tester.enterText(
+          find.byKey(const Key('hgl_search_input')),
+          'Shimmer Hall',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_LOCAL_SHM')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_DYN_COMP')), findsNothing);
+        expect(find.byKey(const Key('hgl_entry_row_UNRES_FX')), findsNothing);
+
+        // Search by resolved description ('cathedral')
+        await tester.enterText(
+          find.byKey(const Key('hgl_search_input')),
+          'cathedral',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_LOCAL_SHM')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_DYN_COMP')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Fetch Full Names displays live progress, transitions to enabled Refresh Names (forceRefresh: true), and overwrites cached names on demand',
+      (tester) async {
+        final repo = InMemoryCustomEffectRepository();
+        Uint8List fxOneZd2 = _buildSyntheticZd2(
+          effectId: 0x0A000901,
+          name: 'GALAXY DL',
+          descriptionText: 'Multi-head space tape echo.',
+        );
+        Uint8List fxTwoZd2 = _buildSyntheticZd2(
+          effectId: 0x0B000902,
+          name: 'CLOUD RVB',
+          descriptionText: 'Lush modulated ambient cloud.',
+        );
+
+        final gateOne = Completer<HglHttpResponse>();
+        final gateTwo = Completer<HglHttpResponse>();
+        bool refreshPhase = false;
+
+        final transport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  'GLXY_DLY.ZIP\r\n'
+                  'CLD_RVB.ZIP\r\n',
+                ),
+              ),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/GLXY_DLY.ZIP')) {
+            if (!refreshPhase) return gateOne.future;
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'GLXY_DLY.ZD2': fxOneZd2}),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/CLD_RVB.ZIP')) {
+            if (!refreshPhase) return gateTwo.future;
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'CLD_RVB.ZD2': fxTwoZd2}),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: transport,
+          customEffectRepository: repo,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final fetchBtnFinder = find.byKey(
+          const Key('hgl_fetch_metadata_button'),
+        );
+        expect(fetchBtnFinder, findsOneWidget);
+        expect(find.text('Fetch Full Names'), findsOneWidget);
+        expect(
+          tester.widget<ButtonStyleButton>(fetchBtnFinder).onPressed,
+          isNotNull,
+        );
+
+        // Tap Fetch Full Names -> shows live progress (0 of 2)
+        await tester.tap(fetchBtnFinder);
+        await tester.pump();
+
+        expect(
+          find.byKey(const Key('hgl_metadata_progress_banner')),
+          findsOneWidget,
+        );
+        expect(find.text('Fetching names 0 of 2...'), findsOneWidget);
+        expect(
+          tester.widget<ButtonStyleButton>(fetchBtnFinder).onPressed,
+          isNull,
+        );
+
+        // Complete first item -> live progress updates to 1 of 2
+        gateOne.complete(
+          HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: SimpleZipReader.buildZip({'GLXY_DLY.ZD2': fxOneZd2}),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Fetching names 1 of 2...'), findsOneWidget);
+
+        // Complete second item -> progress banner dismisses, rows update, button transitions to enabled Refresh Names
+        gateTwo.complete(
+          HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: SimpleZipReader.buildZip({'CLD_RVB.ZD2': fxTwoZd2}),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('hgl_metadata_progress_banner')),
+          findsNothing,
+        );
+        expect(find.text('GALAXY DL'), findsOneWidget);
+        expect(find.text('Multi-head space tape echo.'), findsOneWidget);
+        expect(find.byKey(const Key('hgl_stem_badge_GLXY_DLY')), findsOneWidget);
+        expect(find.text('CLOUD RVB'), findsOneWidget);
+        expect(find.text('Lush modulated ambient cloud.'), findsOneWidget);
+        expect(find.byKey(const Key('hgl_stem_badge_CLD_RVB')), findsOneWidget);
+
+        // Button stays visible & enabled as "Refresh Names" once all entries are resolved
+        expect(fetchBtnFinder, findsOneWidget);
+        expect(find.text('Refresh Names'), findsOneWidget);
+        expect(find.text('Fetch Full Names'), findsNothing);
+        expect(
+          tester.widget<ButtonStyleButton>(fetchBtnFinder).onPressed,
+          isNotNull,
+        );
+
+        // Uncached .ZD2 files were NOT added to the custom-effects library
+        expect(await repo.loadAll(), isEmpty);
+
+        // Serve updated .ZD2 headers and click Refresh Names -> forceRefresh: true overwrites cached names
+        refreshPhase = true;
+        fxOneZd2 = _buildSyntheticZd2(
+          effectId: 0x0A000901,
+          name: 'GALAXY V2',
+          descriptionText: 'Refreshed galaxy echo.',
+        );
+        fxTwoZd2 = _buildSyntheticZd2(
+          effectId: 0x0B000902,
+          name: 'CLOUD V2',
+          descriptionText: 'Refreshed ambient cloud.',
+        );
+        final requestsBeforeRefresh = transport.requestedUris.length;
+
+        await tester.tap(fetchBtnFinder);
+        await tester.pumpAndSettle();
+
+        expect(transport.requestedUris.length, equals(requestsBeforeRefresh + 2));
+        expect(find.text('GALAXY V2'), findsOneWidget);
+        expect(find.text('Refreshed galaxy echo.'), findsOneWidget);
+        expect(find.text('CLOUD V2'), findsOneWidget);
+        expect(find.text('Refreshed ambient cloud.'), findsOneWidget);
+        expect(find.text('Refresh Names'), findsOneWidget);
+        expect(await repo.loadAll(), isEmpty);
+
+        // Search by newly refreshed name filters cleanly
+        await tester.enterText(
+          find.byKey(const Key('hgl_search_input')),
+          'GALAXY V2',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('hgl_entry_row_GLXY_DLY')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_CLD_RVB')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'MS-200D+ entries with 32-bit effectId resolve full catalog names immediately with zero .ZIP HTTP requests and preserve them alongside TXE1 after Refresh Names and Download',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('hgl_ui_ms200d_id_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+        final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+        final repo = FileSystemCustomEffectRepository.inDirectory(
+          customEffectsDir,
+        );
+
+        // Pre-seed stale stem-identical cache entry for COESC5G1
+        await tester.runAsync(() async {
+          await cacheFile.writeAsString(
+            json.encode({
+              'version': 1,
+              'entries': {
+                'HGL_for_MS200D_Plus/COESC5G1': {
+                  'displayName': 'COESC5G1',
+                },
+              },
+            }),
+          );
+        });
+
+        // MS-200D+ .ZD2 binaries whose header 0x64 is the internal stem code
+        final coescZd2 = _buildSyntheticZd2(
+          targetMask: 0x00000100,
+          effectId: 0x01000100,
+          name: 'COESC5G1',
+          groupByte: 0x01,
+          groupName: 'BOOST',
+          descriptionText: 'This booster creates a sound with a mid scoop.',
+        );
+        final coemcZd2 = _buildSyntheticZd2(
+          targetMask: 0x00000100,
+          effectId: 0x01000110,
+          name: 'COEMC6G1',
+          groupByte: 0x01,
+          groupName: 'BOOST',
+          descriptionText: 'Original Zoom clean booster.',
+        );
+        final coehcZd2 = _buildSyntheticZd2(
+          targetMask: 0x00000100,
+          effectId: 0x01000120,
+          name: 'COEHC6G1',
+          groupByte: 0x01,
+          groupName: 'BOOST',
+          descriptionText: 'Bright high-end treble booster.',
+        );
+
+        final transport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  json.encode({
+                    'modelId': '0x25',
+                    'modelName': 'MS-200D+',
+                    'list': [
+                      {
+                        'effectId': '0x1000100',
+                        'fileName': 'COESC5G1.ZIP',
+                        'version': '1.00',
+                      },
+                      {
+                        'effectId': '0x1000110',
+                        'fileName': 'COEMC6G1.ZIP',
+                        'version': '1.00',
+                      },
+                      {
+                        'effectId': '0x1000120',
+                        'fileName': 'COEHC6G1.ZIP',
+                        'version': '1.00',
+                      },
+                    ],
+                  }),
+                ),
+              ),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/COESC5G1.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'COESC5G1.ZD2': coescZd2}),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/COEMC6G1.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'COEMC6G1.ZD2': coemcZd2}),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/COEHC6G1.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'COEHC6G1.ZD2': coehcZd2}),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final client = HglArchiveClient.forDirectory(
+          customEffectsDirectory: customEffectsDir,
+          baseUri: testBaseUri,
+          transport: transport,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: HglArchiveBrowserDialog(
+                archiveClient: client,
+                repository: repo,
+                initialTarget: HglArchiveTarget.ms200dPlus,
+              ),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+
+        // Zero .ZIP HTTP calls on catalog load — only HGL_AllZDL.lst was requested
+        expect(transport.requestedUris.length, equals(1));
+        expect(
+          transport.requestedUris.single.path,
+          endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst'),
+        );
+
+        // Human-readable catalog titles resolved immediately alongside stem badges
+        expect(find.text('V SHAPE BOOST'), findsOneWidget);
+        expect(find.text('Z BOOST'), findsOneWidget);
+        expect(find.text('BRIGHT BOOST'), findsOneWidget);
+        expect(find.byKey(const Key('hgl_stem_badge_COESC5G1')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_stem_badge_COEMC6G1')), findsOneWidget);
+        expect(find.byKey(const Key('hgl_stem_badge_COEHC6G1')), findsOneWidget);
+
+        // Tap Refresh Names -> fetches .ZD2s whose 0x64 is stem-identical,
+        // preserving V SHAPE BOOST / Z BOOST / BRIGHT BOOST alongside TXE1 descriptions
+        await tester.tap(find.byKey(const Key('hgl_fetch_metadata_button')));
+        await _settleRealIo(tester);
+
+        expect(find.text('V SHAPE BOOST'), findsOneWidget);
+        expect(find.text('Z BOOST'), findsOneWidget);
+        expect(find.text('BRIGHT BOOST'), findsOneWidget);
+        expect(
+          find.text('This booster creates a sound with a mid scoop.'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('hgl_stem_badge_COESC5G1')), findsOneWidget);
+
+        // Downloading COESC5G1 also preserves V SHAPE BOOST alongside TXE1 description
+        await tester.tap(find.byKey(const Key('hgl_download_button_COESC5G1')));
+        await _settleRealIo(tester);
+
+        expect(find.text('V SHAPE BOOST'), findsOneWidget);
+        expect(
+          find.text('This booster creates a sound with a mid scoop.'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('→ "V SHAPE BOOST"'),
+          findsOneWidget,
         );
       },
     );

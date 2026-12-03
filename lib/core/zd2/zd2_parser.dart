@@ -94,8 +94,17 @@ class ParsedZd2Effect {
   /// Raw 32-bit unsigned integer DSP ID.
   final int intEffectId;
 
-  /// Effect display name extracted from the ZDLF header C-string (`0x64..0x6F`).
+  /// Effect display name extracted from the 11-byte ZDLF header C-string (`0x64..0x6F`).
   final String name;
+
+  /// Optional longer/full display name extracted from a `NAME` chunk when present.
+  final String? fullName;
+
+  /// True when a human-readable effect name was extracted from the `.ZD2`
+  /// header (`0x64`) or `NAME` chunk (false when missing, a `CMN <n>`
+  /// placeholder, or an internal 8-character code identical to the uppercase
+  /// filename stem such as `'COESC5G1'` for `COESC5G1.ZD2`).
+  final bool hasResolvedName;
 
   /// Raw hardware group name extracted from `0x6F..0x7A`.
   final String groupName;
@@ -106,7 +115,7 @@ class ParsedZd2Effect {
   /// Optional 4-character ASCII version string from `0x59..0x5D`.
   final String? version;
 
-  /// Optional English description decoded from the `TXE1` chunk.
+  /// Optional English description decoded strictly from the `TXE1` chunk.
   final String? description;
 
   /// Optional original filename (e.g., `'MY_NAM.ZD2'`).
@@ -143,6 +152,8 @@ class ParsedZd2Effect {
     required this.effectId,
     required this.intEffectId,
     required this.name,
+    this.fullName,
+    this.hasResolvedName = true,
     required this.groupName,
     required this.groupByte,
     required this.checksum,
@@ -159,6 +170,38 @@ class ParsedZd2Effect {
     this.parameters = const [],
   });
 
+  /// True when a non-empty, non-placeholder, non-stem-identical `NAME` chunk
+  /// title is present.
+  bool get hasDistinctFullName {
+    final trimmedFull = fullName?.trim();
+    return trimmedFull != null &&
+        trimmedFull.isNotEmpty &&
+        !Zd2Parser.isPlaceholderEffectName(trimmedFull) &&
+        !Zd2Parser.isStemIdenticalName(trimmedFull, sourceFilename);
+  }
+
+  /// True when the `.ZD2` header `0x64` title equals the uppercase filename
+  /// stem (e.g. `"COESC5G1"` for `COESC5G1.ZD2`) and no distinct `NAME` chunk
+  /// is present, indicating an internal code fallback rather than a human title.
+  bool get isStemFallbackName =>
+      !hasDistinctFullName &&
+      Zd2Parser.isStemIdenticalName(name, sourceFilename);
+
+  /// Best available human-readable effect display name, preferring a distinct
+  /// [fullName] (`NAME` chunk) over the ZDLF header `0x64` title [name], while
+  /// rejecting `PRME` placeholder labels like `"CMN 0"`.
+  String get displayName {
+    if (hasDistinctFullName) {
+      return fullName!.trim();
+    }
+    final trimmedName = name.trim();
+    if (trimmedName.isNotEmpty &&
+        !Zd2Parser.isPlaceholderEffectName(trimmedName)) {
+      return trimmedName;
+    }
+    return 'Custom ($effectId)';
+  }
+
   /// Returns true when this `.ZD2` effect is compatible with [targetGeneration].
   bool isCompatibleWithGeneration(DeviceGeneration targetGeneration) =>
       Zd2Parser.isCompatibleWithGeneration(this, targetGeneration);
@@ -171,8 +214,12 @@ class ParsedZd2Effect {
   EffectDefinition toEffectDefinition({
     required DeviceFamily deviceFamily,
   }) {
+    final trimmedName = name.trim();
     final resolvedName =
-        name.trim().isNotEmpty ? name.trim() : 'Custom ($effectId)';
+        trimmedName.isNotEmpty &&
+            !Zd2Parser.isPlaceholderEffectName(trimmedName)
+        ? trimmedName
+        : 'Custom ($effectId)';
     return EffectDefinition(
       effectId: effectId,
       name: resolvedName,
@@ -225,6 +272,50 @@ class Zd2Parser {
 
   /// Strict 8.3 uppercase ASCII pedal filename pattern (`^[A-Z0-9_]{1,8}\.ZD2$`).
   static final RegExp _pedalFilenamePattern = RegExp(r'^[A-Z0-9_]{1,8}\.ZD2$');
+
+  /// Placeholder parameter UI labels (e.g., `"CMN 0"` from MS-200D+ `PRME`
+  /// chunks) that must never be returned as an effect `fullName` or `displayName`.
+  static final RegExp placeholderEffectNamePattern = RegExp(
+    r'^CMN\s*\d+$',
+    caseSensitive: false,
+  );
+
+  /// Returns `true` when [value] matches a Zoom parameter placeholder label
+  /// such as `"CMN 0"` (`^CMN\s*\d+$`, case-insensitive).
+  static bool isPlaceholderEffectName(String? value) {
+    if (value == null) return false;
+    return placeholderEffectNamePattern.hasMatch(value.trim());
+  }
+
+  /// Extracts the uppercase base stem from [filename] (stripping directory
+  /// prefixes and final extension, e.g. `'ZDLF/COESC5G1.ZD2'` -> `'COESC5G1'`).
+  static String extractStem(String? filename) {
+    if (filename == null) return '';
+    final normalized = filename.replaceAll('\\', '/').trim();
+    if (normalized.isEmpty) return '';
+    final slashIdx = normalized.lastIndexOf('/');
+    final base = slashIdx == -1
+        ? normalized
+        : normalized.substring(slashIdx + 1);
+    final dotIdx = base.lastIndexOf('.');
+    final stem = dotIdx <= 0 ? base : base.substring(0, dotIdx);
+    return stem.trim().toUpperCase();
+  }
+
+  /// Returns `true` when [value] equals the uppercase filename stem of
+  /// [sourceFilenameOrStem] (e.g., `"COESC5G1"` for `COESC5G1.ZD2`),
+  /// indicating an internal 8-character code fallback rather than a human title.
+  static bool isStemIdenticalName(
+    String? value,
+    String? sourceFilenameOrStem,
+  ) {
+    if (value == null || sourceFilenameOrStem == null) return false;
+    final trimmedValue = value.trim().toUpperCase();
+    if (trimmedValue.isEmpty) return false;
+    final stem = extractStem(sourceFilenameOrStem);
+    if (stem.isEmpty) return false;
+    return trimmedValue == stem;
+  }
 
   /// Validates that [filename] conforms to Zoom's onboard 8.3 uppercase ASCII
   /// `.ZD2` naming rule (`^[A-Z0-9_]{1,8}\.ZD2$`).
@@ -438,12 +529,16 @@ class Zd2Parser {
     final intEffectId = bd.getUint32(0x60, Endian.little);
     final effectId =
         '0x${intEffectId.toRadixString(16).toUpperCase().padLeft(8, '0')}';
-    final name = _readNulTerminatedAscii(bytes, 0x64, 11);
+    final rawHeaderName = _readNulTerminatedAscii(bytes, 0x64, 11);
+    final headerName = isPlaceholderEffectName(rawHeaderName)
+        ? ''
+        : rawHeaderName;
     final groupName = _readNulTerminatedAscii(bytes, 0x6F, 11);
 
     int dspLoad = 0;
     double? rawDspLoad;
-    String? description;
+    String? txe1Description;
+    String? chunkName;
     List<ParameterDescriptor> parameters = const [];
 
     // Walk tagged sections starting at sectionsStart until < 8 bytes remain.
@@ -471,6 +566,15 @@ class Zd2Parser {
       cursor = payloadStart + payloadLen;
 
       switch (tag) {
+        case 'NAME':
+          final decodedName = _readNulTerminatedUtf8(payload);
+          if (decodedName.isNotEmpty &&
+              !isPlaceholderEffectName(decodedName) &&
+              !isStemIdenticalName(decodedName, sourceFilename)) {
+            chunkName = decodedName;
+          }
+          break;
+
         case 'INFO':
           if (payload.length >= 20) {
             final infoData = ByteData.sublistView(payload);
@@ -483,16 +587,15 @@ class Zd2Parser {
           break;
 
         case 'TXE1':
-          final decoded = utf8
-              .decode(payload, allowMalformed: true)
-              .replaceAll('\x00', '')
-              .trim();
+          final decoded = _readNulTerminatedUtf8(payload);
           if (decoded.isNotEmpty) {
-            description = decoded;
+            txe1Description = decoded;
           }
           break;
 
         case 'PRME':
+          // PRME is strictly the parameter UI JSON chunk — never extract
+          // effect titles or descriptions from PRME/PRMJ.
           final parsedParams = _parsePrmeSection(payload);
           if (parsedParams.isNotEmpty &&
               parsedParams.length > parameters.length) {
@@ -502,13 +605,27 @@ class Zd2Parser {
       }
     }
 
+    final headerIsStemFallback =
+        headerName.isNotEmpty &&
+        isStemIdenticalName(headerName, sourceFilename);
+    final resolvedFullName = chunkName;
+    final resolvedDescription = txe1Description;
+    final hasResolvedName =
+        (headerName.isNotEmpty && !headerIsStemFallback) ||
+        (resolvedFullName != null && resolvedFullName.isNotEmpty);
+    final effectiveShortName = headerName.isNotEmpty
+        ? headerName
+        : (resolvedFullName ?? 'Custom ($effectId)');
+
     final generation = inferGenerationFromTargetMask(targetMask);
     final crcValidation = validateChecksum(bytes, sectionsEndOffset: cursor);
 
     return ParsedZd2Effect(
       effectId: effectId,
       intEffectId: intEffectId,
-      name: name.isNotEmpty ? name : 'Custom ($effectId)',
+      name: effectiveShortName,
+      fullName: resolvedFullName,
+      hasResolvedName: hasResolvedName,
       groupName: groupName,
       groupByte: groupByte,
       checksum: checksum,
@@ -517,13 +634,29 @@ class Zd2Parser {
       checksumWarning: crcValidation.warningMessage,
       targetMask: targetMask,
       version: version,
-      description: description,
+      description: resolvedDescription,
       sourceFilename: sourceFilename,
       generation: generation,
       dspLoad: dspLoad,
       rawDspLoad: rawDspLoad,
       parameters: parameters,
     );
+  }
+
+  /// Decodes a NUL-terminated UTF-8 text chunk, stopping strictly at the first
+  /// `0x00` byte so trailing build-tool garbage is ignored.
+  static String _readNulTerminatedUtf8(Uint8List payload) {
+    int end = payload.length;
+    for (int i = 0; i < payload.length; i++) {
+      if (payload[i] == 0x00) {
+        end = i;
+        break;
+      }
+    }
+    if (end == 0) return '';
+    return utf8
+        .decode(Uint8List.sublistView(payload, 0, end), allowMalformed: true)
+        .trim();
   }
 
   static String _readNulTerminatedAscii(
@@ -574,7 +707,9 @@ class Zd2Parser {
   }
 
   static List<ParameterDescriptor> _parsePrmeSection(Uint8List payload) {
-    if (payload.isEmpty) return const [];
+    if (payload.isEmpty) {
+      return const [];
+    }
     try {
       // Decode UTF-8 and strip NUL bytes / trailing control characters.
       var rawText = utf8.decode(payload, allowMalformed: true);
@@ -585,7 +720,9 @@ class Zd2Parser {
       rawText = rawText
           .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F]'), '')
           .trim();
-      if (rawText.isEmpty) return const [];
+      if (rawText.isEmpty) {
+        return const [];
+      }
 
       // Trim any trailing non-JSON garbage after the final closing brace/bracket.
       final lastBrace = rawText.lastIndexOf('}');
@@ -597,7 +734,9 @@ class Zd2Parser {
 
       final decoded = json.decode(rawText);
       final List<dynamic>? rawParams = _extractParameterList(decoded);
-      if (rawParams == null || rawParams.isEmpty) return const [];
+      if (rawParams == null || rawParams.isEmpty) {
+        return const [];
+      }
 
       final descriptors = <ParameterDescriptor>[];
       for (final item in rawParams) {

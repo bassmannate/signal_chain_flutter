@@ -20,6 +20,9 @@ Uint8List buildValidSyntheticZd2({
   int effectId = 0x0B000777,
   String name = 'SHMR PLT',
   String groupName = 'REVERB',
+  String? fullNameChunk,
+  String? descriptionText,
+  bool useInfoChunkForDescription = false,
 }) {
   final header = Uint8List(0x80);
   final bd = ByteData.sublistView(header);
@@ -55,13 +58,26 @@ Uint8List buildValidSyntheticZd2({
   );
 
   final builder = BytesBuilder(copy: false)..add(header);
-  final secHeader = Uint8List(8);
-  secHeader.setRange(0, 4, ascii.encode('PRME'));
-  ByteData.sublistView(secHeader).setUint32(4, prmeJson.length, Endian.little);
-  builder
-    ..add(secHeader)
-    ..add(prmeJson)
-    ..add(Uint8List(16)); // standard 16-byte trailer
+  void addSection(String tag, List<int> payload) {
+    final secHeader = Uint8List(8);
+    secHeader.setRange(0, 4, ascii.encode(tag));
+    ByteData.sublistView(secHeader).setUint32(4, payload.length, Endian.little);
+    builder
+      ..add(secHeader)
+      ..add(payload);
+  }
+
+  if (fullNameChunk != null && fullNameChunk.isNotEmpty) {
+    addSection('NAME', [...utf8.encode(fullNameChunk), 0x00]);
+  }
+  if (descriptionText != null && descriptionText.isNotEmpty) {
+    addSection(
+      useInfoChunkForDescription ? 'INFO' : 'TXE1',
+      [...utf8.encode(descriptionText), 0x00],
+    );
+  }
+  addSection('PRME', prmeJson);
+  builder.add(Uint8List(16)); // standard 16-byte trailer
 
   final bytes = builder.toBytes();
   final crc = Zd2Parser.calculatePayloadChecksum(
@@ -1045,6 +1061,797 @@ void main() {
       );
       expect(downloaded.zicBytes, equals(zicBytes));
       expect(await client.isStemCached('CHORUS_X'), isTrue);
+    });
+  });
+
+  group('Full .ZD2 Metadata Cache, Local-First Resolution & Throttled Fetch', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('hgl_meta_client_test_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('automatically resolves names/descriptions from local .ZD2, EffectCatalogRegistry, and cache without HTTP calls', () async {
+      final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+      final repo = FileSystemCustomEffectRepository.inDirectory(customEffectsDir);
+
+      // 1. Pre-seed local custom-effects library with a .ZD2 binary having NAME + TXE1 chunks
+      final localZd2 = buildValidSyntheticZd2(
+        effectId: 0x0B000777,
+        name: 'SHMR PLT',
+        fullNameChunk: 'Shimmer Plate Reverb',
+        descriptionText: 'Octave-up ambient shimmer plate.',
+      );
+      final parsedLocal = Zd2Parser.parse(localZd2, sourceFilename: 'SHMR_PLT.ZD2');
+      await repo.upsert(
+        CustomEffectEntry.fromParsedZd2(parsedLocal),
+        rawBytes: localZd2,
+      );
+
+      // 2. Pre-seed hgl_metadata_cache.json with a cached remote entry
+      final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+      final seedCache = HglMetadataCache(file: cacheFile);
+      seedCache.put(
+        HglArchiveTarget.ms60bPlus.directoryName,
+        'CACHED_FX',
+        const HglEffectMetadata(
+          displayName: 'Cached Tape Delay',
+          description: 'Previously fetched tape delay.',
+        ),
+      );
+      await seedCache.save();
+
+      // Transport only serves bare stems in HGL_AllZDL.lst (no display names)
+      final transport = MockHglHttpTransport((uri) {
+        if (uri.path.endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst')) {
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                'SHMR_PLT.ZIP\r\n'
+                'DYN_COMP.ZIP\r\n'
+                'CACHED_FX.ZIP\r\n'
+                'UNKNOWN_FX.ZIP\r\n',
+              ),
+            ),
+          );
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final client = HglArchiveClient.forDirectory(
+        customEffectsDirectory: customEffectsDir,
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: transport,
+      );
+
+      final catalog = await client.fetchCatalog(HglArchiveTarget.ms60bPlus);
+
+      // Exactly 1 HTTP call (catalog index only) — zero .ZIP downloads!
+      expect(transport.requestedUris.length, equals(1));
+      expect(
+        transport.requestedUris.single.path,
+        endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst'),
+      );
+
+      // Local custom-effects .ZD2 resolved via Zd2Parser.parse
+      expect(catalog.findByStem('SHMR_PLT')?.displayName, equals('Shimmer Plate Reverb'));
+      expect(
+        catalog.findByStem('SHMR_PLT')?.description,
+        equals('Octave-up ambient shimmer plate.'),
+      );
+
+      // Built-in EffectCatalogRegistry match resolved without HTTP
+      expect(catalog.findByStem('DYN_COMP')?.displayName, equals('DYN Comp'));
+
+      // Pre-cached JSON entry resolved without HTTP
+      expect(catalog.findByStem('CACHED_FX')?.displayName, equals('Cached Tape Delay'));
+      expect(
+        catalog.findByStem('CACHED_FX')?.description,
+        equals('Previously fetched tape delay.'),
+      );
+
+      // Unknown stem remains unresolved
+      expect(catalog.findByStem('UNKNOWN_FX')?.displayName, isNull);
+
+      // Verify newly resolved local metadata was persisted to <appStorageDir>/hgl_metadata_cache.json
+      final reloadedCache = HglMetadataCache(file: cacheFile);
+      await reloadedCache.load();
+      expect(
+        reloadedCache.get('HGL_for_MS60B_Plus', 'SHMR_PLT')?.displayName,
+        equals('Shimmer Plate Reverb'),
+      );
+      expect(
+        reloadedCache.get('HGL_for_MS60B_Plus', 'DYN_COMP')?.displayName,
+        equals('DYN Comp'),
+      );
+    });
+
+    test('downloadEffect updates and persists hgl_metadata_cache.json with parsed .ZD2 metadata', () async {
+      final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+      final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+      final zd2 = buildValidSyntheticZd2(
+        effectId: 0x0A000511,
+        name: 'TAPE ECO',
+        fullNameChunk: 'Analog Tape Echo',
+        descriptionText: 'Warm tape saturation echo.',
+      );
+
+      final client = HglArchiveClient.forDirectory(
+        customEffectsDirectory: customEffectsDir,
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/ZDLF/TAPE_ECO.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'TAPE_ECO.ZD2': zd2}),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        }),
+      );
+
+      final result = await client.downloadEffectByStem(
+        target: HglArchiveTarget.ms60bPlus,
+        stem: 'TAPE_ECO',
+      );
+
+      expect(result.catalogEntry.displayName, equals('Analog Tape Echo'));
+      expect(result.catalogEntry.description, equals('Warm tape saturation echo.'));
+
+      expect(await cacheFile.exists(), isTrue);
+      final reloaded = HglMetadataCache(file: cacheFile);
+      await reloaded.load();
+      final cached = reloaded.get('HGL_for_MS60B_Plus', 'TAPE_ECO');
+      expect(cached?.displayName, equals('Analog Tape Echo'));
+      expect(cached?.description, equals('Warm tape saturation echo.'));
+    });
+
+    test('fetchMissingMetadata throttles concurrency, retries .zip/.ZIP 404, skips cached/local stems, persists cache, and never saves .ZD2 to custom library', () async {
+      final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+      final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+      final repo = FileSystemCustomEffectRepository.inDirectory(customEffectsDir);
+
+      // Pre-cache one entry on disk
+      final preCache = HglMetadataCache(file: cacheFile);
+      preCache.put(
+        HglArchiveTarget.ms70cdrPlus.directoryName,
+        'ALREADY_CACHED',
+        const HglEffectMetadata(
+          displayName: 'Already Cached',
+          description: 'Skip me',
+        ),
+      );
+      await preCache.save();
+
+      // Build 5 uncached remote .ZD2 ZIPs (one served only on lowercase .zip via 404 fallback)
+      final remoteSpecs = <String, ({Uint8List zip, bool lowercaseOnly})>{
+        'REM_1': (
+          zip: SimpleZipReader.buildZip({
+            'REM_1.ZD2': buildValidSyntheticZd2(
+              effectId: 0x0B000201,
+              name: 'REM ONE',
+              fullNameChunk: 'Remote Hall 1',
+              descriptionText: 'First remote hall.',
+            ),
+          }),
+          lowercaseOnly: false,
+        ),
+        'REM_2': (
+          zip: SimpleZipReader.buildZip({
+            'REM_2.ZD2': buildValidSyntheticZd2(
+              effectId: 0x0B000202,
+              name: 'REM TWO',
+              fullNameChunk: 'Remote Plate 2',
+              descriptionText: 'Second remote plate.',
+            ),
+          }),
+          lowercaseOnly: true, // .ZIP -> 404 -> retries .zip -> 200
+        ),
+        'REM_3': (
+          zip: SimpleZipReader.buildZip({
+            'REM_3.ZD2': buildValidSyntheticZd2(
+              effectId: 0x0B000203,
+              name: 'REM THREE',
+              fullNameChunk: 'Remote Spring 3',
+              descriptionText: 'Third remote spring.',
+            ),
+          }),
+          lowercaseOnly: false,
+        ),
+        'REM_4': (
+          zip: SimpleZipReader.buildZip({
+            'REM_4.ZD2': buildValidSyntheticZd2(
+              effectId: 0x0B000204,
+              name: 'REM FOUR',
+              fullNameChunk: 'Remote Room 4',
+              descriptionText: 'Fourth remote room.',
+            ),
+          }),
+          lowercaseOnly: false,
+        ),
+        'REM_5': (
+          zip: SimpleZipReader.buildZip({
+            'REM_5.ZD2': buildValidSyntheticZd2(
+              effectId: 0x0B000205,
+              name: 'REM FIVE',
+              fullNameChunk: 'Remote Cave 5',
+              descriptionText: 'Fifth remote cave.',
+            ),
+          }),
+          lowercaseOnly: false,
+        ),
+      };
+
+      int inFlight = 0;
+      int maxInFlight = 0;
+
+      final transport = MockHglHttpTransport((uri) async {
+        inFlight++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        try {
+          // Small async yield so concurrent workers actually overlap
+          await Future<void>.delayed(const Duration(milliseconds: 12));
+          for (final specEntry in remoteSpecs.entries) {
+            final stem = specEntry.key;
+            final spec = specEntry.value;
+            if (uri.path.endsWith('/ZDLF/$stem.ZIP')) {
+              if (spec.lowercaseOnly) {
+                return HglHttpResponse(
+                  statusCode: 404,
+                  bodyBytes: Uint8List(0),
+                  reasonPhrase: 'Not Found',
+                );
+              }
+              return HglHttpResponse(statusCode: 200, bodyBytes: spec.zip);
+            }
+            if (uri.path.endsWith('/ZDLF/$stem.zip') && spec.lowercaseOnly) {
+              return HglHttpResponse(statusCode: 200, bodyBytes: spec.zip);
+            }
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        } finally {
+          inFlight--;
+        }
+      });
+
+      final client = HglArchiveClient.forDirectory(
+        customEffectsDirectory: customEffectsDir,
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: transport,
+      );
+
+      final entries = const [
+        HglCatalogEntry(stem: 'ALREADY_CACHED', zipFileName: 'ALREADY_CACHED.ZIP'),
+        HglCatalogEntry(stem: 'DYN_COMP', zipFileName: 'DYN_COMP.ZIP'),
+        HglCatalogEntry(stem: 'REM_1', zipFileName: 'REM_1.ZIP'),
+        HglCatalogEntry(stem: 'REM_2', zipFileName: 'REM_2.ZIP'),
+        HglCatalogEntry(stem: 'REM_3', zipFileName: 'REM_3.ZIP'),
+        HglCatalogEntry(stem: 'REM_4', zipFileName: 'REM_4.ZIP'),
+        HglCatalogEntry(stem: 'REM_5', zipFileName: 'REM_5.ZIP'),
+      ];
+
+      final progressEvents = <(int, int)>[];
+      final resolved = await client.fetchMissingMetadata(
+        HglArchiveTarget.ms70cdrPlus,
+        entries,
+        concurrency: 2,
+        onProgress: (completed, total) => progressEvents.add((completed, total)),
+      );
+
+      // Concurrency strictly respected (max 2 in flight)
+      expect(maxInFlight, lessThanOrEqualTo(2));
+      expect(maxInFlight, greaterThanOrEqualTo(1));
+
+      // Progress reported from (0, 5) to (5, 5)
+      expect(progressEvents.first, equals((0, 5)));
+      expect(progressEvents.last, equals((5, 5)));
+      expect(progressEvents.length, equals(6));
+
+      // Already cached & built-in catalog stems were NEVER requested over HTTP
+      expect(
+        transport.requestedUris.any((u) => u.path.contains('ALREADY_CACHED')),
+        isFalse,
+      );
+      expect(
+        transport.requestedUris.any((u) => u.path.contains('DYN_COMP')),
+        isFalse,
+      );
+      // .ZIP -> 404 -> .zip fallback occurred for REM_2
+      expect(
+        transport.requestedUris.any((u) => u.path.endsWith('/ZDLF/REM_2.ZIP')),
+        isTrue,
+      );
+      expect(
+        transport.requestedUris.any((u) => u.path.endsWith('/ZDLF/REM_2.zip')),
+        isTrue,
+      );
+
+      // All 7 entries resolved cleanly
+      expect(resolved['ALREADY_CACHED']?.displayName, equals('Already Cached'));
+      expect(resolved['DYN_COMP']?.displayName, equals('DYN Comp'));
+      expect(resolved['REM_1']?.displayName, equals('Remote Hall 1'));
+      expect(resolved['REM_2']?.displayName, equals('Remote Plate 2'));
+      expect(resolved['REM_2']?.description, equals('Second remote plate.'));
+      expect(resolved['REM_5']?.displayName, equals('Remote Cave 5'));
+
+      // CRITICAL: Uncached .ZD2 binaries must NOT be saved into custom-effects library!
+      expect(await repo.loadAll(), isEmpty);
+      expect(await client.getCachedStems(), isEmpty);
+      expect(await Directory('${customEffectsDir.path}/binaries').exists(), isFalse);
+
+      // Updated hgl_metadata_cache.json persisted to disk
+      final freshCache = HglMetadataCache(file: cacheFile);
+      await freshCache.load();
+      expect(
+        freshCache.get('HGL_for_MS70CDR_Plus', 'REM_2')?.displayName,
+        equals('Remote Plate 2'),
+      );
+
+      // Second call makes ZERO HTTP requests
+      final beforeSecondCount = transport.requestedUris.length;
+      final secondProgress = <(int, int)>[];
+      await client.fetchMissingMetadata(
+        HglArchiveTarget.ms70cdrPlus,
+        entries,
+        onProgress: (c, t) => secondProgress.add((c, t)),
+      );
+      expect(transport.requestedUris.length, equals(beforeSecondCount));
+      expect(secondProgress, equals([(0, 0)]));
+    });
+
+    test('resolveLocalMetadata resolves built-in MS-200D+ catalog stems with zero HTTP calls and evicts stale CMN 0 cache entries', () async {
+      final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+      final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+
+      // Seed stale "CMN 0" cache entries for MS-200D+
+      await cacheFile.writeAsString(
+        jsonEncode({
+          'version': 1,
+          'entries': {
+            'HGL_for_MS200D_Plus/FAT_BOOST': {
+              'displayName': 'CMN 0',
+              'description': 'Stale placeholder',
+            },
+            'HGL_for_MS200D_Plus/UNKNOWN_MS200': {
+              'displayName': 'CMN 0',
+            },
+          },
+        }),
+      );
+
+      final transport = MockHglHttpTransport((uri) {
+        if (uri.path.endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst')) {
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                'FAT_BOOST.ZIP\r\n'
+                'GOLD_DRV.ZIP\r\n'
+                'TS_DRIVE.ZIP\r\n'
+                'UNKNOWN_MS200.ZIP\r\n',
+              ),
+            ),
+          );
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final client = HglArchiveClient.forDirectory(
+        customEffectsDirectory: customEffectsDir,
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: transport,
+      );
+
+      final catalog = await client.fetchCatalog(HglArchiveTarget.ms200dPlus);
+
+      // Only the single catalog index HTTP request was executed
+      expect(transport.requestedUris.length, equals(1));
+
+      // Known MS-200D+ stems resolved locally from built-in catalog data
+      expect(catalog.findByStem('FAT_BOOST')?.displayName, equals('FAT BOOST'));
+      expect(catalog.findByStem('GOLD_DRV')?.displayName, equals('GOLD DRIVE'));
+      expect(catalog.findByStem('TS_DRIVE')?.displayName, equals('TS DRIVE'));
+
+      // Stale CMN 0 entry for unknown stem was evicted back to unresolved state
+      expect(catalog.findByStem('UNKNOWN_MS200')?.displayName, isNull);
+    });
+
+    test('fetchMissingMetadata(forceRefresh: true) re-fetches and overwrites cached .ZD2 displayName and description for all entries', () async {
+      final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+      final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+      final repo = FileSystemCustomEffectRepository.inDirectory(customEffectsDir);
+
+      // Seed existing cached metadata for both entries
+      final seedCache = HglMetadataCache(file: cacheFile);
+      seedCache.put(
+        HglArchiveTarget.ms200dPlus.directoryName,
+        'CUSTOM_A',
+        const HglEffectMetadata(
+          displayName: 'Old Name A',
+          description: 'Old description A',
+        ),
+      );
+      seedCache.put(
+        HglArchiveTarget.ms200dPlus.directoryName,
+        'CUSTOM_B',
+        const HglEffectMetadata(
+          displayName: 'Old Name B',
+          description: 'Stale description B',
+        ),
+      );
+      await seedCache.save();
+
+      // Build refreshed .ZD2 binaries with real 0x64 titles + TXE1 (CUSTOM_B has no TXE1)
+      final refreshedAZd2 = buildValidSyntheticZd2(
+        targetMask: 0x00000100,
+        effectId: 0x02000A01,
+        name: 'NEW DRV A',
+        descriptionText: 'Fresh TXE1 description A.',
+      );
+      final refreshedBZd2 = buildValidSyntheticZd2(
+        targetMask: 0x00000100,
+        effectId: 0x02000A02,
+        name: 'NEW DRV B',
+      );
+
+      final transport = MockHglHttpTransport((uri) {
+        if (uri.path.endsWith('/ZDLF/CUSTOM_A.ZIP')) {
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: SimpleZipReader.buildZip({'CUSTOM_A.ZD2': refreshedAZd2}),
+          );
+        }
+        if (uri.path.endsWith('/ZDLF/CUSTOM_B.ZIP')) {
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: SimpleZipReader.buildZip({'CUSTOM_B.ZD2': refreshedBZd2}),
+          );
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final client = HglArchiveClient.forDirectory(
+        customEffectsDirectory: customEffectsDir,
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: transport,
+      );
+
+      const entries = [
+        HglCatalogEntry(
+          stem: 'CUSTOM_A',
+          zipFileName: 'CUSTOM_A.ZIP',
+          displayName: 'Old Name A',
+          description: 'Old description A',
+        ),
+        HglCatalogEntry(
+          stem: 'CUSTOM_B',
+          zipFileName: 'CUSTOM_B.ZIP',
+          displayName: 'Old Name B',
+          description: 'Stale description B',
+        ),
+      ];
+
+      // With forceRefresh: false -> 0 HTTP calls since both are already cached
+      await client.fetchMissingMetadata(
+        HglArchiveTarget.ms200dPlus,
+        entries,
+        forceRefresh: false,
+      );
+      expect(transport.requestedUris, isEmpty);
+
+      // With forceRefresh: true -> re-fetches both and overwrites cache
+      final progress = <(int, int)>[];
+      final refreshed = await client.fetchMissingMetadata(
+        HglArchiveTarget.ms200dPlus,
+        entries,
+        forceRefresh: true,
+        onProgress: (c, t) => progress.add((c, t)),
+      );
+
+      expect(transport.requestedUris.length, equals(2));
+      expect(progress.first, equals((0, 2)));
+      expect(progress.last, equals((2, 2)));
+      expect(refreshed['CUSTOM_A']?.displayName, equals('NEW DRV A'));
+      expect(
+        refreshed['CUSTOM_A']?.description,
+        equals('Fresh TXE1 description A.'),
+      );
+      expect(refreshed['CUSTOM_B']?.displayName, equals('NEW DRV B'));
+      expect(refreshed['CUSTOM_B']?.description, isNull);
+
+      // Persisted cache reflects overwritten values and custom library stays untouched
+      final reloaded = HglMetadataCache(file: cacheFile);
+      await reloaded.load();
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'CUSTOM_A')?.displayName,
+        equals('NEW DRV A'),
+      );
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'CUSTOM_A')?.description,
+        equals('Fresh TXE1 description A.'),
+      );
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'CUSTOM_B')?.displayName,
+        equals('NEW DRV B'),
+      );
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'CUSTOM_B')?.description,
+        isNull,
+      );
+      expect(await repo.loadAll(), isEmpty);
+    });
+
+    test('resolves MS-200D+ catalog entries by 32-bit effectId (0x1000100, 0x1000110, 0x1000120) immediately with zero .ZIP HTTP requests and upgrades stale stem-identical cache entries', () async {
+      final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+      final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+
+      // Seed stale stem-identical cache entries (one with TXE1 description, one without)
+      await cacheFile.writeAsString(
+        jsonEncode({
+          'version': 1,
+          'entries': {
+            'HGL_for_MS200D_Plus/COESC5G1': {
+              'displayName': 'COESC5G1',
+              'description': 'This booster creates a sound with a mid scoop.',
+            },
+            'HGL_for_MS200D_Plus/COEMC6G1': {
+              'displayName': 'COEMC6G1',
+            },
+          },
+        }),
+      );
+
+      final catalogJson = jsonEncode({
+        'modelId': '0x25',
+        'modelName': 'MS-200D+',
+        'list': [
+          {
+            'effectId': '0x1000100',
+            'fileName': 'COESC5G1.ZIP',
+            'version': '1.00',
+          },
+          {
+            'id': '0x1000110',
+            'fileName': 'COEMC6G1.ZIP',
+            'version': '1.00',
+          },
+          {
+            'fxid': 0x1000120,
+            'fileName': 'COEHC6G1.ZIP',
+            'version': '1.00',
+          },
+        ],
+      });
+
+      final transport = MockHglHttpTransport((uri) {
+        if (uri.path.endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst')) {
+          return HglHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(utf8.encode(catalogJson)),
+          );
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final client = HglArchiveClient.forDirectory(
+        customEffectsDirectory: customEffectsDir,
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: transport,
+      );
+
+      final catalog = await client.fetchCatalog(HglArchiveTarget.ms200dPlus);
+
+      // Only the single HGL_AllZDL.lst catalog request was made (zero .ZIP downloads)
+      expect(transport.requestedUris.length, equals(1));
+      expect(
+        transport.requestedUris.single.path,
+        endsWith('/HGL_for_MS200D_Plus/HGL_AllZDL.lst'),
+      );
+
+      // All three MS-200D+ entries resolved immediately from zoom_ms200d_plus_catalog_data.dart
+      final coesc = catalog.findByStem('COESC5G1');
+      final coemc = catalog.findByStem('COEMC6G1');
+      final coehc = catalog.findByStem('COEHC6G1');
+
+      expect(coesc?.displayName, equals('V SHAPE BOOST'));
+      expect(
+        coesc?.description,
+        equals('This booster creates a sound with a mid scoop.'),
+      );
+      expect(coemc?.displayName, equals('Z BOOST'));
+      expect(coehc?.displayName, equals('BRIGHT BOOST'));
+
+      // Persisted cache upgraded cleanly with human-readable names & preserved description
+      final reloaded = HglMetadataCache(file: cacheFile);
+      await reloaded.load();
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'COESC5G1')?.displayName,
+        equals('V SHAPE BOOST'),
+      );
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'COESC5G1')?.description,
+        equals('This booster creates a sound with a mid scoop.'),
+      );
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'COEMC6G1')?.displayName,
+        equals('Z BOOST'),
+      );
+      expect(
+        reloaded.get('HGL_for_MS200D_Plus', 'COEHC6G1')?.displayName,
+        equals('BRIGHT BOOST'),
+      );
+    });
+
+    test('downloading and running Fetch Full Names / Refresh Names on MS-200D+ .ZD2 with stem-identical 0x64 preserves human catalog name alongside TXE1 description', () async {
+      final customEffectsDir = Directory('${tempDir.path}/custom_effects');
+      final cacheFile = File('${tempDir.path}/hgl_metadata_cache.json');
+
+      // Realistic MS-200D+ .ZD2: offset 0x60 = 0x01000100, offset 0x64 = "COESC5G1"
+      final coescZd2 = buildValidSyntheticZd2(
+        targetMask: 0x00000100,
+        effectId: 0x01000100,
+        name: 'COESC5G1',
+        groupByte: 0x01,
+        groupName: 'BOOST',
+        descriptionText: 'This booster creates a sound with a mid scoop.',
+      );
+      final coescZip = SimpleZipReader.buildZip({'COESC5G1.ZD2': coescZd2});
+
+      // Unknown non-catalog .ZD2 whose 0x64 also equals its stem
+      final unknownCodeZd2 = buildValidSyntheticZd2(
+        targetMask: 0x00000100,
+        effectId: 0x01009999,
+        name: 'ZZCODE99',
+        groupByte: 0x01,
+        groupName: 'BOOST',
+        descriptionText: 'Unmapped code-only booster.',
+      );
+      final unknownCodeZip = SimpleZipReader.buildZip({
+        'ZZCODE99.ZD2': unknownCodeZd2,
+      });
+
+      final transport = MockHglHttpTransport((uri) {
+        if (uri.path.endsWith('/ZDLF/COESC5G1.ZIP')) {
+          return HglHttpResponse(statusCode: 200, bodyBytes: coescZip);
+        }
+        if (uri.path.endsWith('/ZDLF/ZZCODE99.ZIP')) {
+          return HglHttpResponse(statusCode: 200, bodyBytes: unknownCodeZip);
+        }
+        return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+      });
+
+      final client = HglArchiveClient.forDirectory(
+        customEffectsDirectory: customEffectsDir,
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: transport,
+      );
+
+      // 1. Fetch Full Names on bare stem (without effectId in HGL_AllZDL.lst)
+      //    resolves "V SHAPE BOOST" from .ZD2 offset 0x60 alongside TXE1 description
+      const bareEntries = [
+        HglCatalogEntry(stem: 'COESC5G1', zipFileName: 'COESC5G1.ZIP'),
+        HglCatalogEntry(stem: 'ZZCODE99', zipFileName: 'ZZCODE99.ZIP'),
+      ];
+
+      final fetched = await client.fetchMissingMetadata(
+        HglArchiveTarget.ms200dPlus,
+        bareEntries,
+      );
+
+      expect(fetched['COESC5G1']?.displayName, equals('V SHAPE BOOST'));
+      expect(
+        fetched['COESC5G1']?.description,
+        equals('This booster creates a sound with a mid scoop.'),
+      );
+
+      // Non-catalog stem-identical code stores ONLY description, never "ZZCODE99" as displayName
+      expect(fetched['ZZCODE99']?.displayName, isNull);
+      expect(fetched['ZZCODE99']?.description, equals('Unmapped code-only booster.'));
+
+      // 2. Refresh Names (forceRefresh: true) preserves "V SHAPE BOOST" + TXE1 description
+      final refreshed = await client.fetchMissingMetadata(
+        HglArchiveTarget.ms200dPlus,
+        const [
+          HglCatalogEntry(
+            stem: 'COESC5G1',
+            zipFileName: 'COESC5G1.ZIP',
+            effectId: 0x01000100,
+            displayName: 'V SHAPE BOOST',
+          ),
+        ],
+        forceRefresh: true,
+      );
+      expect(refreshed['COESC5G1']?.displayName, equals('V SHAPE BOOST'));
+      expect(
+        refreshed['COESC5G1']?.description,
+        equals('This booster creates a sound with a mid scoop.'),
+      );
+
+      // 3. downloadEffect preserves "V SHAPE BOOST" on catalogEntry, savedEntry, and cache
+      final downloadResult = await client.downloadEffect(
+        target: HglArchiveTarget.ms200dPlus,
+        entry: const HglCatalogEntry(
+          stem: 'COESC5G1',
+          zipFileName: 'COESC5G1.ZIP',
+          effectId: 0x01000100,
+        ),
+      );
+      expect(downloadResult.catalogEntry.displayName, equals('V SHAPE BOOST'));
+      expect(
+        downloadResult.catalogEntry.description,
+        equals('This booster creates a sound with a mid scoop.'),
+      );
+      expect(downloadResult.savedEntry.name, equals('V SHAPE BOOST'));
+
+      final reloadedCache = HglMetadataCache(file: cacheFile);
+      await reloadedCache.load();
+      expect(
+        reloadedCache.get('HGL_for_MS200D_Plus', 'COESC5G1')?.displayName,
+        equals('V SHAPE BOOST'),
+      );
+      expect(
+        reloadedCache.get('HGL_for_MS200D_Plus', 'COESC5G1')?.description,
+        equals('This booster creates a sound with a mid scoop.'),
+      );
+      expect(
+        reloadedCache.get('HGL_for_MS200D_Plus', 'ZZCODE99')?.displayName,
+        isNull,
+      );
+      expect(
+        reloadedCache.get('HGL_for_MS200D_Plus', 'ZZCODE99')?.description,
+        equals('Unmapped code-only booster.'),
+      );
+    });
+
+    test('prioritizes selected target DeviceFamily before cross-family MS+ effectId fallback', () async {
+      final client = HglArchiveClient(
+        baseUri: Uri.parse('https://example.test/archive/GUITAR_LAB/'),
+        transport: MockHglHttpTransport(
+          (_) => HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0)),
+        ),
+        customEffectRepository: InMemoryCustomEffectRepository(),
+      );
+
+      // 0x01000010 is "FAT BOOST" on MS-200D+ and "DYN Comp" on MS-60B+
+      const sharedIdEntry = [
+        HglCatalogEntry(
+          stem: 'CODE0010',
+          zipFileName: 'CODE0010.ZIP',
+          effectId: 0x01000010,
+        ),
+      ];
+
+      final ms200dMeta = await client.resolveLocalMetadata(
+        HglArchiveTarget.ms200dPlus,
+        sharedIdEntry,
+      );
+      final ms60bMeta = await client.resolveLocalMetadata(
+        HglArchiveTarget.ms60bPlus,
+        sharedIdEntry,
+      );
+
+      expect(ms200dMeta['CODE0010']?.displayName, equals('FAT BOOST'));
+      expect(ms60bMeta['CODE0010']?.displayName, equals('DYN Comp'));
+
+      // MS-80IR+ (deviceFamily == null) falls back across all MS+ catalogs
+      final ms80irMeta = await client.resolveLocalMetadata(
+        HglArchiveTarget.ms80irPlus,
+        const [
+          HglCatalogEntry(
+            stem: 'COESC5G1',
+            zipFileName: 'COESC5G1.ZIP',
+            effectId: 0x01000100,
+          ),
+        ],
+      );
+      expect(ms80irMeta['COESC5G1']?.displayName, equals('V SHAPE BOOST'));
     });
   });
 }
