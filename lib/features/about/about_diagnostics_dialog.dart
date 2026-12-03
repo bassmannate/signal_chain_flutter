@@ -515,6 +515,60 @@ class _AboutDiagnosticsDialogState extends State<AboutDiagnosticsDialog> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      key: const Key('view_open_source_licenses_button'),
+                      icon: const Icon(Icons.description_outlined, size: 16),
+                      label: const Text('View Open-Source Licenses'),
+                      onPressed: () {
+                        showLicensePage(
+                          context: context,
+                          applicationName: AppInfo.appName,
+                          applicationVersion: 'v${AppInfo.version}',
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('acknowledgments_trademarks_card'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: StudioTheme.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: StudioTheme.surfaceBorder),
+                ),
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Acknowledgments & Trademarks',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    SizedBox(height: 6),
+                    Text(
+                      'Informed by community protocol research and datasets from '
+                      'zoom-zt2, Zoom MultiStomp Studio, Symbiosis, Zoom Effect '
+                      'Manager, and StompHacks. Built with Flutter & Dart SDK '
+                      '(BSD-3-Clause) and zero external pub.dev packages.',
+                      style: TextStyle(fontSize: 11.5, color: Colors.white70),
+                    ),
+                    SizedBox(height: 6),
+                    Text(
+                      'Zoom, MS-60B+, MS-50G+, MS-70CDR+, MS-200D+, MS-80IR+, '
+                      'and Handy Guitar Lab are trademarks of Zoom Corporation. '
+                      'Line 6 and Bass POD Pro are trademarks of Yamaha Guitar '
+                      'Group, Inc. / Line 6. Signal Chain is an independent '
+                      'open-source project and is not affiliated with or '
+                      'endorsed by Zoom Corporation or Yamaha Guitar Group, Inc.',
+                      style: TextStyle(fontSize: 11, color: Colors.white54),
+                    ),
                   ],
                 ),
               ),

@@ -2,11 +2,21 @@
 
 **Current Status:** `v1.5.0` (`1.5.0+6`) Release Ready — Direct Zoom Handy Guitar Lab Archive Client, In-App Archive Browser, Automatic `.ZD2` + `.ZIC` Pairing & Human-Readable Name/Description Resolution  
 **Active Milestone:** `v1.5.0` (`1.5.0+6`) Release Ready — Next Up (`v1.6.0` Top Priority): Cross-Model Effect ID Collision Resolution (pending Zoom Effect Manager JSON effect-selection table)  
-**Last Updated:** 2026-12-02
+**Last Updated:** 2026-12-03
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Documentation & Attribution Update (`THIRD_PARTY_NOTICES.md`, `README.md`, `AboutDiagnosticsDialog`)
+*Status:* **Completed** *(Zero external `pub.dev` dependencies)*
+- [x] **Reference Audit (`tool/reference/`, `lib/catalog/`):** Audited headers and comments; documented the `mungewell/zoom-zt2` attribution comment in `tool/reference/zoom-effect-ids-ms60bp.js`.
+- [x] **Created `THIRD_PARTY_NOTICES.md`:** Documented upstream community projects (`zoom-zt2`, Zoom MultiStomp Studio, Symbiosis, Zoom Effect Manager, StompHacks, original Signal Chain, Line 6 Bass POD Pro docs), Flutter & Dart SDK (BSD-3-Clause) attribution, and Zoom Corporation / Yamaha Guitar Group (Line 6) trademark & non-affiliation disclaimers.
+- [x] **Updated `README.md` & `lib/features/about/about_diagnostics_dialog.dart`:** Added **Acknowledgments & Third-Party Notices** and trademark disclaimer to `README.md` linking to `THIRD_PARTY_NOTICES.md`, and added concise acknowledgments, trademark disclaimer, and a **View Open-Source Licenses** button (`showLicensePage`) to `AboutDiagnosticsDialog`.
+- [x] **Automated Verification:**
+  * Added widget test in `test/features/about/about_diagnostics_dialog_test.dart` verifying acknowledgments, trademark disclaimer, and `LicensePage` navigation.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **651 passing tests** (0 failures).
 
 ### 🔜 Upcoming `v1.6.0` Top Priority — Cross-Model Effect ID Collision Resolution
 *Status:* **Planned (Top Priority for `v1.6.0`)**

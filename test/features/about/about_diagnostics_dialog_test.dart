@@ -376,6 +376,49 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'displays acknowledgments, trademark disclaimer, and opens LicensePage',
+      (tester) async {
+        final log = AppDiagnosticsLog(mirrorToDebugPrint: false);
+        final connection = DeviceConnectionController(
+          transport: MockMidiTransport(),
+          defaultFamily: DeviceFamily.zoomMs60bPlus,
+          enableHotPlugPolling: false,
+          diagnosticsLog: log,
+          isTest: true,
+        );
+
+        await tester.pumpWidget(
+          wrapWithApp(
+            AboutDiagnosticsDialog(
+              connectionController: connection,
+              diagnosticsLog: log,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('acknowledgments_trademarks_card')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('zoom-zt2'), findsOneWidget);
+        expect(find.textContaining('Zoom Corporation'), findsOneWidget);
+        expect(find.textContaining('Yamaha Guitar Group'), findsOneWidget);
+
+        final licensesBtn = find.byKey(
+          const Key('view_open_source_licenses_button'),
+        );
+        expect(licensesBtn, findsOneWidget);
+        await tester.tap(licensesBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(LicensePage), findsOneWidget);
+
+        connection.dispose();
+      },
+    );
   });
 }
 

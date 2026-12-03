@@ -126,8 +126,17 @@ Because the project uses **zero external `pub.dev` packages**, all Flutter comma
 
 ---
 
+## Acknowledgments & Third-Party Notices
+
+Signal Chain builds on community reverse-engineering and protocol documentation from projects including [`zoom-zt2`](https://github.com/mungewell/zoom-zt2), **Zoom MultiStomp Studio** (`zoommultistompstudio.tongatron.org`), **Symbiosis** (`sym.bios.is`), **Zoom Effect Manager**, and **StompHacks**, as well as the **Flutter & Dart SDK** (BSD-3-Clause). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution details.
+
+**Trademark & Non-Affiliation Disclaimer:** Zoom, MS-60B+, MS-50G+, MS-70CDR+, MS-200D+, MS-80IR+, B1X FOUR, B1 FOUR, G1X FOUR, G1 FOUR, and Handy Guitar Lab are trademarks or registered trademarks of Zoom Corporation. Line 6 and Bass POD Pro are trademarks or registered trademarks of Yamaha Guitar Group, Inc. / Line 6. Signal Chain is an independent, community-developed open-source project and is not affiliated with, endorsed by, or sponsored by Zoom Corporation or Yamaha Guitar Group, Inc. / Line 6.
+
+---
+
 ## Project Documentation & Roadmap
 
 - [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) — Architecture, protocol notes, and milestone highlights
 - [SPEC.md](SPEC.md) — Detailed technical specification
 - [STATUS.md](STATUS.md) — Milestone completion log and test verification status
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — Upstream attributions, SDK licenses, and trademark notices
