@@ -1,8 +1,8 @@
 # PowerShell Script to Package Windows Portable Release Archive
-# Usage: powershell -ExecutionPolicy Bypass -File .\tool\package_windows_zip.ps1 [-Version "1.4.0"]
+# Usage: powershell -ExecutionPolicy Bypass -File .\tool\package_windows_zip.ps1 [-Version "1.5.0"]
 
 param(
-    [string]$Version = "1.4.0"
+    [string]$Version = "1.5.0"
 )
 
 $ErrorActionPreference = "Stop"

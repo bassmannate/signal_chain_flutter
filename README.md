@@ -36,7 +36,12 @@ Total typed effect catalog coverage: **578** Zoom MS Plus definitions + **99** Z
 
 ---
 
-## Key Features (Through v1.4.0)
+## Key Features (Through v1.5.0)
+
+- **In-App Zoom Handy Guitar Lab Archive Browser (`Browse Zoom Archive`):** Browse, search, and download official Zoom MS Plus `.ZD2` effects and companion `.ZIC` LCD icons directly from Zoom's Handy Guitar Lab archive inside **Custom & Onboard Effects (`.ZD2`) → Local Library → Browse Zoom Archive**—built in 100% pure Dart (`dart:io` + `dart:convert`) with zero external `pub.dev` dependencies and zero bundled proprietary binaries:
+  - **Supported Pedal Archive Targets:** Switch across **`MS-60B+`**, **`MS-50G+`**, **`MS-70CDR+`**, **`MS-200D+`**, and **`MS-80IR+`** (defaulting automatically to the connected pedal family when matched, and surfacing a helper note on `MS-80IR+` clarifying that standard `.ZD2` delays/reverbs/EQs work while `.ZIR` amp/cab IR models are not yet supported).
+  - **Automatic `.ZD2` + `.ZIC` Pairing & Batch Downloads:** Filter by `All`, `Available`, or `Cached`, download individual effects or multi-select checkboxes via **Download Selected (N)**, validate `.ZD2` payloads in memory before saving, and automatically probe and pair companion `EffectIcon/ZIC/<STEM>.zip`/`.ZIP` icons (`ZIC Paired` / `No ZIC`) directly into the Local Library and `EffectCatalogRegistry`.
+  - **Local-First Human-Readable Names & `Fetch Full Names` / `Refresh Names` Caching:** Immediately resolves human-readable effect titles offline with zero extra `.ZIP` HTTP requests via 32-bit `effectId` lookup across Signal Chain's built-in MS Plus catalogs, cached local `.ZD2` binaries, and `<storageRoot>/hgl_metadata_cache.json` (guarding against stem-identical `0x64` internal codes and `"CMN 0"` placeholders). Use **Fetch Full Names** to batch-resolve any remaining uncached `.ZD2` display names and `TXE1` English descriptions on demand without polluting the custom-effects library, or **Refresh Names** once cached to re-sync metadata at any time.
 
 - **Pedal-Matched Effect Palette & Hardware-Accurate Categorization:** Exact 11-category MS-60B+ hardware grouping (with `BPM` `0x09000FF0` in `SFX`), dynamic per-device effect palette categories with no empty tabs or misrouted amps, and live-synced routing of installed onboard `.ZD2` effects by their installed `FLST_SEQ.ZT2` group byte into matching native categories alongside a secondary `Custom` view—refreshing immediately after install, remove, or restore without reconnecting.
 

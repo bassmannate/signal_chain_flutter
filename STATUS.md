@@ -1,12 +1,26 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.5.0` Milestone 2.5 Completed — 32-Bit `effectId` Built-In Catalog Lookup & Stem-Identical `.ZD2` `0x64` Title Guard (`lib/core/archive/hgl_catalog.dart`, `lib/core/archive/hgl_archive_client.dart`, `lib/core/archive/hgl_metadata_cache.dart`, `lib/core/zd2/zd2_parser.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`)  
-**Active Milestone:** `v1.5.0` Ready to Cut *(Version held at `1.4.0+5`)*  
+**Current Status:** `v1.5.0` (`1.5.0+6`) Release Ready — Direct Zoom Handy Guitar Lab Archive Client, In-App Archive Browser, Automatic `.ZD2` + `.ZIC` Pairing & Human-Readable Name/Description Resolution  
+**Active Milestone:** `v1.5.0` (`1.5.0+6`) Release Ready — Next Up (`v1.6.0` Top Priority): Cross-Model Effect ID Collision Resolution (pending Zoom Effect Manager JSON effect-selection table)  
 **Last Updated:** 2026-12-02
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🔜 Upcoming `v1.6.0` Top Priority — Cross-Model Effect ID Collision Resolution
+*Status:* **Planned (Top Priority for `v1.6.0`)**
+- [ ] **Cross-Model Effect ID Collision Resolution:** Resolve 32-bit Effect ID collisions when installing cross-model `.ZD2` effects onto a single pedal once Zoom Effect Manager publishes its JSON effect-selection table.
+
+---
+
+### 🟢 Release `v1.5.0` (`1.5.0+6`) — Direct Zoom Handy Guitar Lab Archive Browser, Auto `.ZD2` + `.ZIC` Pairing & Human-Readable Metadata Resolution
+*Status:* **Release Ready** *(Bumped `pubspec.yaml`, `AppInfo.version`, packaging metadata, `README.md`, and `fastlane/metadata/android/en-US/changelogs/6.txt` to `1.5.0+6`; zero external `pub.dev` dependencies)*
+- [x] **Pure-Dart Zoom Handy Guitar Lab Archive Client (`lib/core/archive/`):** Resilient `HGL_AllZDL.lst` lenient JSON & CSV/TSV catalog parser and pure `dart:io` archive downloader supporting **`MS-60B+`**, **`MS-50G+`**, **`MS-70CDR+`**, **`MS-200D+`**, and **`MS-80IR+`** with case-insensitive `ZDLF/` and `EffectIcon/ZIC/` `.zip`/`.ZIP` HTTP `404` fallback.
+- [x] **In-App `Browse Zoom Archive` Workflow (`lib/features/editor/hgl_archive_browser_dialog.dart`, `custom_effects_dialog.dart`):** Searchable, status-filterable (`All`, `Available`, `Cached`) archive browser with automatic `.ZD2` + `.ZIC` companion icon pairing (`ZIC Paired` / `No ZIC`), single-click and multi-select **Download Selected (N)** batch downloads, `MS-80IR+` `.ZIR` helper guidance, and immediate Local Library + `EffectCatalogRegistry` refresh.
+- [x] **Local-First & On-Demand Human-Readable Metadata (`lib/core/archive/hgl_metadata_cache.json`, `lib/core/zd2/zd2_parser.dart`):** Zero-HTTP offline display-name resolution via 32-bit `effectId` lookup across built-in MS+ catalogs and local `.ZD2` binaries (rejecting stem-identical `0x64` codes and `"CMN 0"` placeholders), paired with throttled on-demand **Fetch Full Names** / **Refresh Names** `.ZD2` + `TXE1` description caching in `hgl_metadata_cache.json`.
+
+---
 
 ### 🟢 `v1.5.0` Milestone 2.5 — Resolve Human-Readable Effect Names via 32-Bit `effectId` Lookup
 *Status:* **Completed** *(Zero external `pub.dev` packages — `dart:convert` + `dart:io` only)*

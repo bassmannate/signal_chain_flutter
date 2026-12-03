@@ -1,0 +1,4 @@
+- In-app Zoom Handy Guitar Lab archive browser (Browse Zoom Archive) for MS-60B+, MS-50G+, MS-70CDR+, MS-200D+, and MS-80IR+ with single and multi-select batch downloads.
+- Automatic .ZD2 effect and companion .ZIC icon pairing directly into the Local Library.
+- Instant local-first human-readable effect name and description resolution via 32-bit Effect ID catalog lookup, plus on-demand Fetch Full Names / Refresh Names metadata caching.
+

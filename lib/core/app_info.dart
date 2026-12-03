@@ -3,7 +3,7 @@ class AppInfo {
   AppInfo._();
 
   static const String appName = 'Signal Chain';
-  static const String version = '1.4.0+5';
+  static const String version = '1.5.0+6';
   static const String description =
       'Cross-platform patch editor and preset librarian for Zoom MS Plus, Zoom Four, and Line 6 Bass POD Pro.';
   static const String license = 'MIT';

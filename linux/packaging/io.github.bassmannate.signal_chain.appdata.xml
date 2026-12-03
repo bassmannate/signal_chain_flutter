@@ -33,6 +33,16 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.5.0" date="2026-12-02">
+      <description>
+        <p>Direct Zoom Handy Guitar Lab archive client, in-app archive browser, automatic .ZD2 + .ZIC icon pairing, and local-first + on-demand effect display-name and description resolution.</p>
+        <ul>
+          <li>In-app Browse Zoom Archive browser supporting MS-60B+, MS-50G+, MS-70CDR+, MS-200D+, and MS-80IR+ with single and batch downloads</li>
+          <li>Pure-Dart Handy Guitar Lab catalog parser and downloader with automatic .ZD2 + companion .ZIC icon pairing into the Local Library</li>
+          <li>Instant local-first human-readable effect names via 32-bit Effect ID catalog lookup plus on-demand Fetch Full Names / Refresh Names caching</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.4.0" date="2026-12-01">
       <description>
         <p>Hardware-verified Zoom MS-60B+ onboard .ZD2 and .ZIC icon management, .ZIP archive import, category-only native group remapping, pedal-matched effect palettes, and patch-usage removal warnings.</p>
