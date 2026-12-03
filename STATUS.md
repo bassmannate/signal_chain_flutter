@@ -19,6 +19,24 @@
 - [x] **Pure-Dart Zoom Handy Guitar Lab Archive Client (`lib/core/archive/`):** Resilient `HGL_AllZDL.lst` lenient JSON & CSV/TSV catalog parser and pure `dart:io` archive downloader supporting **`MS-60B+`**, **`MS-50G+`**, **`MS-70CDR+`**, **`MS-200D+`**, and **`MS-80IR+`** with case-insensitive `ZDLF/` and `EffectIcon/ZIC/` `.zip`/`.ZIP` HTTP `404` fallback.
 - [x] **In-App `Browse Zoom Archive` Workflow (`lib/features/editor/hgl_archive_browser_dialog.dart`, `custom_effects_dialog.dart`):** Searchable, status-filterable (`All`, `Available`, `Cached`) archive browser with automatic `.ZD2` + `.ZIC` companion icon pairing (`ZIC Paired` / `No ZIC`), single-click and multi-select **Download Selected (N)** batch downloads, `MS-80IR+` `.ZIR` helper guidance, and immediate Local Library + `EffectCatalogRegistry` refresh.
 - [x] **Local-First & On-Demand Human-Readable Metadata (`lib/core/archive/hgl_metadata_cache.json`, `lib/core/zd2/zd2_parser.dart`):** Zero-HTTP offline display-name resolution via 32-bit `effectId` lookup across built-in MS+ catalogs and local `.ZD2` binaries (rejecting stem-identical `0x64` codes and `"CMN 0"` placeholders), paired with throttled on-demand **Fetch Full Names** / **Refresh Names** `.ZD2` + `TXE1` description caching in `hgl_metadata_cache.json`.
+- [x] **Android CI Maven Central Mirror & Gradle Caching (`.github/gradle/maven-mirror.init.gradle.kts`, `android/settings.gradle.kts`, `android/build.gradle.kts`, `.github/workflows/release.yml`):** Eliminates `HTTP 429 Too Many Requests` from `repo.maven.apache.org` during GitHub Actions Android release builds (including Flutter's `:gradle` included build) via Google's Maven Central mirror and `actions/cache@v4` Gradle caching.
+
+---
+
+### 🟢 `v1.5.0` CI Build Fix — Route Maven Central Through Google's Mirror in Android CI Builds
+*Status:* **Completed** *(Zero external `pub.dev` dependencies)*
+- [x] **Global Gradle Mirror Init Script (`.github/gradle/maven-mirror.init.gradle.kts`):**
+  * Rewrites any `MavenArtifactRepository` pointing to `https://repo.maven.apache.org/maven2` or `https://repo1.maven.org/maven2` to `https://maven-central.storage-download.googleapis.com/maven2/`.
+  * Prepends `maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }` ahead of `gradlePluginPortal()` across `beforeSettings` / `settingsEvaluated` (`pluginManagement.repositories` & `dependencyResolutionManagement.repositories`) and `allprojects` (`buildscript.repositories` & `repositories`, respecting `FAIL_ON_PROJECT_REPOS` in Flutter's `:gradle` included build as well as `:app`).
+- [x] **Project Gradle Repository Order (`android/settings.gradle.kts`, `android/build.gradle.kts`):**
+  * Added `maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }` ahead of `mavenCentral()` and `gradlePluginPortal()`.
+- [x] **GitHub Actions Android Build Hardening (`.github/workflows/release.yml`):**
+  * Installed `.github/gradle/maven-mirror.init.gradle.kts` into `~/.gradle/init.d/` before running Flutter/Gradle build commands in `build-android`.
+  * Added `actions/cache@v4` for `~/.gradle/caches` and `~/.gradle/wrapper` keyed on `android/**/*.gradle*` and `android/gradle/wrapper/gradle-wrapper.properties`.
+- [x] **Automated Verification:**
+  * Added packaging & CI configuration assertions in `test/packaging_config_test.dart`.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **650 passing tests** (0 failures).
 
 ---
 

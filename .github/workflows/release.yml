@@ -59,6 +59,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Install Gradle Maven Central mirror init script
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/gradle/maven-mirror.init.gradle.kts ~/.gradle/init.d/maven-mirror.init.gradle.kts
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

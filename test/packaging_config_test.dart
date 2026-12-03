@@ -176,6 +176,45 @@ void main() {
       expect(releaseContent, contains('android/app/release-keystore.jks'));
       expect(releaseContent, contains('android/key.properties'));
       expect(releaseContent, contains('exit 1'));
+      expect(releaseContent, contains('.github/gradle/maven-mirror.init.gradle.kts'));
+      expect(releaseContent, contains('~/.gradle/init.d/'));
+      expect(releaseContent, contains('actions/cache@v4'));
+      expect(releaseContent, contains('~/.gradle/caches'));
+      expect(releaseContent, contains('~/.gradle/wrapper'));
+      expect(releaseContent, contains('android/**/*.gradle*'));
+      expect(releaseContent, contains('android/gradle/wrapper/gradle-wrapper.properties'));
+
+      const googleMavenMirror =
+          'https://maven-central.storage-download.googleapis.com/maven2/';
+      final initScriptFile = File(
+        '$projectRoot/.github/gradle/maven-mirror.init.gradle.kts',
+      );
+      expect(initScriptFile.existsSync(), isTrue);
+      final initScriptContent = initScriptFile.readAsStringSync();
+      expect(initScriptContent, contains(googleMavenMirror));
+      expect(initScriptContent, contains('https://repo.maven.apache.org/maven2'));
+      expect(initScriptContent, contains('https://repo1.maven.org/maven2'));
+      expect(initScriptContent, contains('beforeSettings'));
+      expect(initScriptContent, contains('settingsEvaluated'));
+      expect(initScriptContent, contains('allprojects'));
+
+      final settingsGradleContent = File(
+        '$projectRoot/android/settings.gradle.kts',
+      ).readAsStringSync();
+      final settingsMirrorIdx = settingsGradleContent.indexOf(googleMavenMirror);
+      final settingsMavenCentralIdx = settingsGradleContent.indexOf('mavenCentral()');
+      final settingsPortalIdx = settingsGradleContent.indexOf('gradlePluginPortal()');
+      expect(settingsMirrorIdx, greaterThanOrEqualTo(0));
+      expect(settingsMirrorIdx, lessThan(settingsMavenCentralIdx));
+      expect(settingsMirrorIdx, lessThan(settingsPortalIdx));
+
+      final rootBuildGradleContent = File(
+        '$projectRoot/android/build.gradle.kts',
+      ).readAsStringSync();
+      final buildMirrorIdx = rootBuildGradleContent.indexOf(googleMavenMirror);
+      final buildMavenCentralIdx = rootBuildGradleContent.indexOf('mavenCentral()');
+      expect(buildMirrorIdx, greaterThanOrEqualTo(0));
+      expect(buildMirrorIdx, lessThan(buildMavenCentralIdx));
 
       final fastlaneDir = '$projectRoot/fastlane/metadata/android/en-US';
       final titleFile = File('$fastlaneDir/title.txt');
