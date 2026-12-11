@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -2577,6 +2578,596 @@ void main() {
         expect(
           find.byKey(const Key('onboard_effect_item_MY_NAM.ZD2')),
           findsNothing,
+        );
+      },
+    );
+  });
+
+  group('ZEM Database & Zd2RemapPlan Install Dialog UI (Phase 3B)', () {
+    late ZemEffectDatabase zemDb;
+
+    setUpAll(() {
+      final jsonFile = File('assets/data/zem_effects_zd2.json');
+      expect(jsonFile.existsSync(), isTrue);
+      zemDb = ZemEffectDatabase.fromJsonString(jsonFile.readAsStringSync());
+    });
+
+    const zoomPort = MidiPortDescriptor(
+      id: 'zoom_ms60bp_zem',
+      name: 'ZOOM MS-60B+',
+      manufacturer: 'Zoom Corporation',
+      isInput: true,
+      isOutput: true,
+    );
+
+    Future<
+      ({
+        MockMidiTransport transport,
+        DeviceConnectionController connection,
+        PatchEditorController editor,
+        InMemoryCustomEffectRepository customRepo,
+        InMemoryFlstBackupRepository backupRepo,
+        MockZoomFlashDevice flashDevice,
+      })
+    >
+    createConnectedZemHarness({required Uint8List initialFlst}) async {
+      final transport = MockMidiTransport();
+      transport.addPort(zoomPort);
+      final customRepo = InMemoryCustomEffectRepository();
+      final backupRepo = InMemoryFlstBackupRepository();
+      final flashDevice = MockZoomFlashDevice(
+        transport: transport,
+        initialFiles: {'FLST_SEQ.ZT2': initialFlst},
+      );
+      final transferService = ZoomFileTransferService(
+        transport: transport,
+        packetTimeout: const Duration(milliseconds: 500),
+        pcModeAckTimeout: const Duration(milliseconds: 50),
+        closeAckTimeout: const Duration(milliseconds: 50),
+      );
+      final manager = ZoomOnboardEffectManager(
+        fileTransferService: transferService,
+        backupRepository: backupRepo,
+      );
+      final connection = DeviceConnectionController(
+        transport: transport,
+        defaultFamily: DeviceFamily.zoomMs60bPlus,
+        enableHotPlugPolling: false,
+        customEffectRepository: customRepo,
+        flstBackupRepository: backupRepo,
+        onboardEffectManager: manager,
+        isTest: true,
+      );
+      final editor = PatchEditorController(
+        transport: transport,
+        connectionController: connection,
+        initialPatch: const Patch(
+          id: 'zem_ui_test_patch',
+          name: 'ZEM Test',
+          deviceFamily: DeviceFamily.zoomMs60bPlus,
+          slots: [],
+        ),
+      );
+      editor.setCustomEffectRepository(customRepo);
+
+      await connection.connect(
+        zoomPort,
+        explicitFamily: DeviceFamily.zoomMs60bPlus,
+        autoSyncBank: false,
+        fetchCurrentPatch: false,
+        autoDiscoverEffects: true,
+      );
+
+      return (
+        transport: transport,
+        connection: connection,
+        editor: editor,
+        customRepo: customRepo,
+        backupRepo: backupRepo,
+        flashDevice: flashDevice,
+      );
+    }
+
+    testWidgets(
+      'CustomEffectsDialog install dialog displays ZEM rc badge, 0x0C patch preview, Types ZD2 0x5F, O/A manual toggle, and uploads patched binary without mutating local file',
+      (tester) async {
+        final baseFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BLANK.ZD2',
+                  version: '1.00',
+                  effectId: 0x00000000,
+                  installed: true,
+                ),
+                (
+                  filename: 'DYN_COMP.ZD2',
+                  version: '1.00',
+                  effectId: 0x01000010,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x09,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BPM.ZD2',
+                  version: '1.00',
+                  effectId: 0x09000FF0,
+                  installed: true,
+                ),
+              ],
+            ),
+          ],
+        );
+        final h = await createConnectedZemHarness(initialFlst: baseFlst);
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        // BitCrush v1.00 (Zoom Four 0x07000000, ID 0x07000060, group 0x07 SFX).
+        // On MS-60B+: rc, priority 100, A (0x07FE00F0), Types ZD2 SFX -> 0x09.
+        final bitcrushBytes = _makeZd2Bytes(
+          effectId: 0x07000060,
+          name: 'BitCrush',
+          targetMask: 0x00000007, // 0x07000000 BE
+          version: '1.00',
+          groupByte: 0x07,
+          groupName: 'SFX',
+          include16ByteTrailer: true,
+        );
+        final localSnapshot = Uint8List.fromList(bitcrushBytes);
+        final parsedBitcrush = Zd2Parser.parse(
+          bitcrushBytes,
+          sourceFilename: 'BITCRUSH.ZD2',
+        );
+        await h.customRepo.upsert(
+          CustomEffectEntry.fromParsedZd2(parsedBitcrush),
+          rawBytes: bitcrushBytes,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 960,
+                height: 820,
+                child: CustomEffectsDialog(
+                  editorController: h.editor,
+                  repository: h.customRepo,
+                  backupRepository: h.backupRepo,
+                  zemDatabase: zemDb,
+                  initialTabIndex: 1, // Local Library tab
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Compact ZEM rc badge rendered on local library card
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('custom_effect_zem_badge_0x07000060')),
+            matching: find.text('rc'),
+          ),
+          findsOneWidget,
+        );
+
+        // Tap Install on BITCRUSH.ZD2 (cross-gen Zoom Four rc -> MS-60B+)
+        final installBtn = find.byKey(
+          const Key('install_local_effect_0x07000060'),
+        );
+        expect(installBtn, findsOneWidget);
+        await tester.ensureVisible(installBtn);
+        await tester.tap(installBtn);
+        await tester.pumpAndSettle();
+
+        // ZEM compatibility badge, priority, and 0x0C + 0x5F + 0x60 patch preview
+        expect(find.byKey(const Key('install_confirm_dialog')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_zem_compatibility_badge')),
+            matching: find.text('0xC Header Patch (rc)'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_zem_priority_label')),
+            matching: find.text('Priority: 100'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_patch_0xc_preview')),
+            matching: find.textContaining('0x07000000 → 0x90000000'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_patch_0x5f_preview')),
+            matching: find.textContaining('0x07 → 0x09 (SFX) • ZEM Types ZD2'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('install_zem_recommends_alt_note')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<ChoiceChip>(find.byKey(const Key('install_index_choice_a')))
+              .selected,
+          isTrue,
+        );
+
+        // Toggle O/A override to Original (O) -> updates 0x60 preview live
+        final oChip = find.byKey(const Key('install_index_choice_o'));
+        await tester.ensureVisible(oChip);
+        await tester.tap(oChip);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ChoiceChip>(oChip).selected,
+          isTrue,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_patch_0x60_preview')),
+            matching: find.text('Original (O) • 0x07000060'),
+          ),
+          findsOneWidget,
+        );
+
+        // Toggle back to Alternative (A) -> restores 0x07FE00F0 live
+        final aChip = find.byKey(const Key('install_index_choice_a'));
+        await tester.ensureVisible(aChip);
+        await tester.tap(aChip);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_patch_0x60_preview')),
+            matching: find.textContaining('0x07FE00F0'),
+          ),
+          findsOneWidget,
+        );
+
+        // Confirm install -> uploaded binary is patched (0x0C, 0x5F, 0x60) & CRC32 valid
+        await tester.tap(
+          find.byKey(const Key('confirm_install_to_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final uploaded = h.flashDevice.readFile('BITCRUSH.ZD2');
+        expect(uploaded, isNotNull);
+        expect(uploaded!.sublist(0x0C, 0x10), equals([0x90, 0x00, 0x00, 0x00]));
+        expect(uploaded[0x5F], equals(0x09));
+        expect(
+          ByteData.sublistView(uploaded).getUint32(0x60, Endian.little),
+          equals(0x07FE00F0),
+        );
+        expect(Zd2Parser.parse(uploaded).checksumValid, isTrue);
+
+        // Registered in FLST_SEQ.ZT2 with post-patch alt ID 0x07FE00F0 and group 0x09
+        final installedEntry = h.connection.installedFlstEntries.singleWhere(
+          (e) => e.filename.toUpperCase() == 'BITCRUSH.ZD2',
+        );
+        expect(installedEntry.intEffectId, equals(0x07FE00F0));
+        expect(installedEntry.groupByte, equals(0x09));
+
+        // Local cached .ZD2 binary remains 100% untouched on disk/repository
+        final localAfter = await h.customRepo.loadBinary(
+          '0x07000060',
+          generationTag: DeviceGeneration.zoomFour.name,
+        );
+        expect(localAfter, equals(localSnapshot));
+      },
+    );
+
+    testWidgets(
+      'CustomEffectsDialog install dialog auto-resolves O -> A on live FLST_SEQ.ZT2 ID collision and blocks if user manually forces colliding O',
+      (tester) async {
+        // SHMR_PLT.ZD2 (Shimmer2): index = 0x090001A8 (O), altIndex = 0x09FE01B0 (A),
+        // ms60bp default is 'O' (c, priority 60).
+        // Occupy 0x090001A8 with a DIFFERENT installed filename to trigger O -> A collision fallback!
+        final baseFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BLANK.ZD2',
+                  version: '1.00',
+                  effectId: 0x00000000,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x0B,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'EXIST_FX.ZD2',
+                  version: '1.00',
+                  effectId: 0x090001A8,
+                  installed: true,
+                ),
+              ],
+            ),
+          ],
+        );
+        final h = await createConnectedZemHarness(initialFlst: baseFlst);
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        final shmrBytes = _makeZd2Bytes(
+          effectId: 0x090001A8,
+          name: 'Shimmer2',
+          targetMask: 0x00000080,
+          version: '1.00',
+          groupByte: 0x09,
+          groupName: 'REVERB',
+          include16ByteTrailer: true,
+        );
+        final parsedShmr = Zd2Parser.parse(
+          shmrBytes,
+          sourceFilename: 'SHMR_PLT.ZD2',
+        );
+        await h.customRepo.upsert(
+          CustomEffectEntry.fromParsedZd2(parsedShmr),
+          rawBytes: shmrBytes,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 960,
+                height: 820,
+                child: CustomEffectsDialog(
+                  editorController: h.editor,
+                  repository: h.customRepo,
+                  backupRepository: h.backupRepo,
+                  zemDatabase: zemDb,
+                  initialTabIndex: 1,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final installBtn = find.byKey(
+          const Key('install_local_effect_0x090001A8'),
+        );
+        await tester.ensureVisible(installBtn);
+        await tester.tap(installBtn);
+        await tester.pumpAndSettle();
+
+        // Auto-switched O -> A to avoid collision with EXIST_FX.ZD2
+        expect(
+          find.byKey(const Key('install_collision_auto_resolved_note')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Auto-switched O → A'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('EXIST_FX.ZD2'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<ChoiceChip>(find.byKey(const Key('install_index_choice_a')))
+              .selected,
+          isTrue,
+        );
+        expect(
+          tester
+              .widget<ElevatedButton>(
+                find.byKey(const Key('confirm_install_to_pedal_button')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        // Manually forcing Original (O) surfaces live collision warning and disables Install
+        final oChip = find.byKey(const Key('install_index_choice_o'));
+        await tester.ensureVisible(oChip);
+        await tester.tap(oChip);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('install_collision_warning_banner')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<ElevatedButton>(
+                find.byKey(const Key('confirm_install_to_pedal_button')),
+              )
+              .onPressed,
+          isNull,
+        );
+
+        // Switching back to Alternative (A) clears collision and re-enables Install
+        final aChip = find.byKey(const Key('install_index_choice_a'));
+        await tester.ensureVisible(aChip);
+        await tester.tap(aChip);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('install_collision_warning_banner')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<ElevatedButton>(
+                find.byKey(const Key('confirm_install_to_pedal_button')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('confirm_install_to_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final uploaded = h.flashDevice.readFile('SHMR_PLT.ZD2');
+        expect(uploaded, isNotNull);
+        expect(
+          ByteData.sublistView(uploaded!).getUint32(0x60, Endian.little),
+          equals(0x09FE01B0),
+        );
+      },
+    );
+
+    testWidgets(
+      'CustomEffectsDialog blocks installation of a ZEM n / priority 255 effect until explicit override checkbox is checked',
+      (tester) async {
+        final baseFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BLANK.ZD2',
+                  version: '1.00',
+                  effectId: 0x00000000,
+                  installed: true,
+                ),
+              ],
+            ),
+          ],
+        );
+        final h = await createConnectedZemHarness(initialFlst: baseFlst);
+        addTearDown(() async {
+          h.editor.dispose();
+          h.connection.dispose();
+          await h.transport.dispose();
+        });
+
+        // OPTCMP88.ZD2: 88 kHz variant marked 'n' & priority 255 on MS-60B+.
+        final opt88Bytes = _makeZd2Bytes(
+          effectId: 0x01090080,
+          name: 'OptComp',
+          targetMask: 0x00000008, // 0x08000000 BE
+          version: '1.00',
+          groupByte: 0x01,
+          groupName: 'DYNAMICS',
+          include16ByteTrailer: true,
+        );
+        final parsedOpt88 = Zd2Parser.parse(
+          opt88Bytes,
+          sourceFilename: 'OPTCMP88.ZD2',
+        );
+        await h.customRepo.upsert(
+          CustomEffectEntry.fromParsedZd2(parsedOpt88),
+          rawBytes: opt88Bytes,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 960,
+                height: 820,
+                child: CustomEffectsDialog(
+                  editorController: h.editor,
+                  repository: h.customRepo,
+                  backupRepository: h.backupRepo,
+                  zemDatabase: zemDb,
+                  initialTabIndex: 1,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final installBtn = find.byKey(
+          const Key('install_local_effect_0x01090080'),
+        );
+        await tester.ensureVisible(installBtn);
+        await tester.tap(installBtn);
+        await tester.pumpAndSettle();
+
+        // Incompatible (n) badge, Priority 255, prominent warning banner, Install disabled by default
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_zem_compatibility_badge')),
+            matching: find.text('Incompatible (n)'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_zem_priority_label')),
+            matching: find.text('Priority: 255 (unavailable)'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('install_zem_incompatible_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Install anyway (marked incompatible in ZEM database)'),
+          findsOneWidget,
+        );
+
+        final confirmBtnFinder = find.byKey(
+          const Key('confirm_install_to_pedal_button'),
+        );
+        expect(
+          tester.widget<ElevatedButton>(confirmBtnFinder).onPressed,
+          isNull,
+        );
+
+        // Checking the explicit override checkbox enables Install
+        final overrideCheckbox = find.byKey(
+          const Key('install_incompatible_override_checkbox'),
+        );
+        await tester.ensureVisible(overrideCheckbox);
+        await tester.tap(overrideCheckbox);
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<ElevatedButton>(confirmBtnFinder).onPressed,
+          isNotNull,
+        );
+
+        // Confirming installs cleanly with allowIncompatibleOverride: true
+        await tester.tap(confirmBtnFinder);
+        await tester.pumpAndSettle();
+
+        expect(h.flashDevice.readFile('OPTCMP88.ZD2'), isNotNull);
+        expect(
+          find.byKey(const Key('onboard_operation_success_banner')),
+          findsOneWidget,
         );
       },
     );

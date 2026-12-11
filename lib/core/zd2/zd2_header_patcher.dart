@@ -150,6 +150,10 @@ class Zd2RemapPlan {
       patchTargetMask &&
       (targetMaskLe & 0xFFFFFFFF) != (originalTargetMaskLe & 0xFFFFFFFF);
 
+  /// Alias for [willPatchTargetMask] indicating whether `.ZD2` header bytes
+  /// `0x0C..0x10` will be patched in memory.
+  bool get patchesTargetMask0xC => willPatchTargetMask;
+
   /// True when byte `0x5F` (`groupByte`) will be patched in memory.
   bool get willPatchGroupByte =>
       remapCategory && (targetGroupByte & 0xFF) != (originalGroupByte & 0xFF);

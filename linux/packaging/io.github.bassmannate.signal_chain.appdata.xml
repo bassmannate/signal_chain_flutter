@@ -33,6 +33,16 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.6.0" date="2026-12-11">
+      <description>
+        <p>ZEM Effects .ZD2 offline database integration, cross-pedal 0x0C header patching, O/A Effect ID collision auto-resolution, per-pedal Types ZD2 categories, and compatibility/priority guardrails.</p>
+        <ul>
+          <li>Bundled offline ZEM Effects .ZD2 database (870 variants, 22 Types ZD2 mappings) with O(1) Effect ID, alt. index, and pre-download stem resolution</li>
+          <li>In-memory .ZD2 header remapping: 0x0C target mask patching, per-pedal Types ZD2 0x5F category placement, and 0x60 O/A Effect ID collision auto-resolution</li>
+          <li>ZEM compatibility badges, transparent binary patch preview, incompatibility/priority guardrails, and offline HGL Archive Browser enrichment</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.5.0" date="2026-12-02">
       <description>
         <p>Direct Zoom Handy Guitar Lab archive client, in-app archive browser, automatic .ZD2 + .ZIC icon pairing, and local-first + on-demand effect display-name and description resolution.</p>

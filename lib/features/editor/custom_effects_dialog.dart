@@ -13,6 +13,7 @@ import '../../core/storage/flst_backup_repository.dart';
 import '../../core/zd2/flst_seq_parser.dart';
 import '../../core/zd2/zd2_category_remapper.dart';
 import '../../core/zd2/zd2_parser.dart';
+import '../../core/zd2/zem_effect_database.dart';
 import '../../models/device_family.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
 import '../../protocols/zoom_file_transfer_service.dart';
@@ -23,6 +24,7 @@ import '../theme/studio_theme.dart';
 import 'hgl_archive_browser_dialog.dart';
 import 'onboard_effect_patch_usage.dart';
 import 'patch_editor_controller.dart';
+import 'zem_compatibility_ui.dart';
 
 enum _CustomEffectsTab {
   pedalOnboard('Pedal Onboard'),
@@ -90,6 +92,7 @@ class CustomEffectsDialog extends StatefulWidget {
   final CustomEffectRepository? repository;
   final HglArchiveClient? archiveClient;
   final FlstBackupRepository? backupRepository;
+  final ZemEffectDatabase? zemDatabase;
   final ImportFileSystem? fileSystemOverride;
   final String? initialDirectoryOverride;
   final int? initialTabIndex;
@@ -100,6 +103,7 @@ class CustomEffectsDialog extends StatefulWidget {
     this.repository,
     this.archiveClient,
     this.backupRepository,
+    this.zemDatabase,
     this.fileSystemOverride,
     this.initialDirectoryOverride,
     this.initialTabIndex,
@@ -112,6 +116,7 @@ class CustomEffectsDialog extends StatefulWidget {
     CustomEffectRepository? repository,
     HglArchiveClient? archiveClient,
     FlstBackupRepository? backupRepository,
+    ZemEffectDatabase? zemDatabase,
     ImportFileSystem? fileSystemOverride,
     String? initialDirectoryOverride,
     int? initialTabIndex,
@@ -123,6 +128,7 @@ class CustomEffectsDialog extends StatefulWidget {
         repository: repository,
         archiveClient: archiveClient,
         backupRepository: backupRepository,
+        zemDatabase: zemDatabase,
         fileSystemOverride: fileSystemOverride,
         initialDirectoryOverride: initialDirectoryOverride,
         initialTabIndex: initialTabIndex,
@@ -145,6 +151,10 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
 
   late final ImportFileSystem _fileSystem;
   late _CustomEffectsTab _activeTab;
+  ZemEffectDatabase? _zemDatabase;
+
+  ZemEffectDatabase? get _activeZemDatabase =>
+      widget.zemDatabase ?? _zemDatabase ?? EffectCatalogRegistry.zemDatabase;
 
   CustomEffectRepository? get _repository =>
       widget.repository ??
@@ -219,8 +229,33 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     _connection.addListener(_handleConnectionChanged);
     EffectCatalogRegistry.catalogRevision
         .addListener(_handleCatalogRevisionChanged);
+    _zemDatabase = widget.zemDatabase ?? EffectCatalogRegistry.zemDatabase;
+    if (_zemDatabase == null) {
+      _loadZemDatabase();
+    }
     _loadEntries();
     _loadBackups();
+  }
+
+  @override
+  void didUpdateWidget(covariant CustomEffectsDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.zemDatabase != oldWidget.zemDatabase &&
+        widget.zemDatabase != null) {
+      _zemDatabase = widget.zemDatabase;
+    }
+  }
+
+  Future<void> _loadZemDatabase() async {
+    try {
+      final loaded = await ZemEffectDatabase.loadFromAsset();
+      if (!mounted) return;
+      setState(() {
+        _zemDatabase ??= loaded;
+      });
+    } catch (_) {
+      // Gracefully degrade when asset loading is unavailable in minimal test harnesses.
+    }
   }
 
   @override
@@ -473,6 +508,7 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       connectedDeviceFamily:
           _connection.isConnected ? _connection.activeFamily : null,
       editorController: widget.editorController,
+      zemDatabase: _activeZemDatabase,
       onEffectsDownloaded: () {
         if (mounted) {
           _loadEntries();
@@ -1245,9 +1281,6 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         ImportFileSystem.baseName(rawFilename).trim().toUpperCase();
     final Uint8List? effectiveZicBytes =
         (zicBytes != null && zicBytes.isNotEmpty) ? zicBytes : null;
-    final String? normalizedZicFilename = effectiveZicBytes != null
-        ? Zd2Parser.deriveCompanionZicFilename(normalizedFilename)
-        : null;
 
     final ParsedZd2Effect parsed;
     try {
@@ -1260,423 +1293,20 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       return;
     }
 
-    final family = _connection.activeFamily;
-    final targetGen = family.generation;
-    final isFilenameValid = Zd2Parser.isValidPedalFilename(normalizedFilename);
-    final isProtected =
-        ZoomOnboardEffectManager.isProtectedFilename(normalizedFilename);
-    final isGenCompatible =
-        (targetGen == DeviceGeneration.zoomMsPlus ||
-            targetGen == DeviceGeneration.zoomFour) &&
-        parsed.generation == targetGen;
-
-    // Check against currently known installed entries for overwrite/collision
-    final targetId = parsed.intEffectId & 0xFFFFFFFF;
-    FlstEffectEntry? entryById;
-    FlstEffectEntry? entryByFilename;
-    for (final entry in _connection.installedFlstEntries) {
-      if ((entry.intEffectId & 0xFFFFFFFF) == targetId) {
-        entryById ??= entry;
-      }
-      if (entry.filename.trim().toUpperCase() == normalizedFilename) {
-        entryByFilename ??= entry;
-      }
-    }
-
-    bool isExactOverwrite = false;
-    String? collisionMessage;
-    if (entryById != null && entryByFilename != null) {
-      if (entryById.filename.trim().toUpperCase() == normalizedFilename &&
-          (entryByFilename.intEffectId & 0xFFFFFFFF) == targetId) {
-        isExactOverwrite = true;
-      } else {
-        collisionMessage =
-            'Cannot install "$normalizedFilename": effect ID ${parsed.effectId} is already assigned to '
-            '"${entryById.filename}", while filename "$normalizedFilename" belongs to ${entryByFilename.effectId}. '
-            'Remove the conflicting effect first or rename the incoming file.';
-      }
-    } else if (entryById != null) {
-      collisionMessage =
-          'Cannot install "$normalizedFilename": effect ID ${parsed.effectId} is already installed '
-          'as "${entryById.filename}". Remove "${entryById.filename}" first to replace it.';
-    } else if (entryByFilename != null) {
-      collisionMessage =
-          'Cannot install "$normalizedFilename": this filename is already used by effect '
-          '${entryByFilename.effectId}. Rename the incoming file or remove the existing effect first.';
-    }
-
-    final int totalIncomingBytes =
-        zd2Bytes.length + (effectiveZicBytes?.length ?? 0);
-    final flashInfo = _connection.flashStorageInfo;
-    final int? projectedFree =
-        flashInfo != null ? flashInfo.freeBytes - totalIncomingBytes : null;
-    final bool breachesFloor = projectedFree != null &&
-        !isExactOverwrite &&
-        projectedFree < ZoomFlashSafetyPolicy.minFreeSpaceBytes;
-
-    final bool hasBlockingIssue = !isFilenameValid ||
-        isProtected ||
-        !isGenCompatible ||
-        collisionMessage != null ||
-        breachesFloor;
-
-    final remapPlan = Zd2CategoryRemapper.planRemap(parsed, family);
-    bool remapCategoryToDevice = remapPlan.canRemap;
-    bool overwriteConfirmed = !isExactOverwrite;
-
     if (!mounted) return;
-    final confirmed = await showDialog<bool>(
+    final confirmation = await showZd2InstallConfirmationDialog(
       context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            final canConfirm = !hasBlockingIssue && overwriteConfirmed;
-            final bool willRemapCategory =
-                remapPlan.canRemap && remapCategoryToDevice;
-            final String categoryPreviewValue;
-            final Color? categoryPreviewColor;
-            if (willRemapCategory) {
-              final targetCat = remapPlan.targetCategory!;
-              categoryPreviewValue =
-                  '${targetCat.hardwareName} (${targetCat.formattedGroupByte}, '
-                  'remapped from ${ZoomDeviceCategory.formatGroupByte(remapPlan.originalGroupByte)})';
-              categoryPreviewColor = StudioTheme.colorConnected;
-            } else if (remapPlan.canRemap) {
-              final origLabel = parsed.groupName.isNotEmpty
-                  ? parsed.groupName
-                  : FlstSeqParser.groupNameForByte(parsed.groupByte);
-              categoryPreviewValue =
-                  '$origLabel (${ZoomDeviceCategory.formatGroupByte(parsed.groupByte)}, original)';
-              categoryPreviewColor = null;
-            } else if (remapPlan.targetCategory != null) {
-              categoryPreviewValue =
-                  '${remapPlan.targetCategory!.hardwareName} '
-                  '(${ZoomDeviceCategory.formatGroupByte(parsed.groupByte)})';
-              categoryPreviewColor = null;
-            } else if (parsed.groupName.isNotEmpty) {
-              categoryPreviewValue =
-                  '${parsed.groupName} (${ZoomDeviceCategory.formatGroupByte(parsed.groupByte)})';
-              categoryPreviewColor = null;
-            } else {
-              categoryPreviewValue =
-                  ZoomDeviceCategory.formatGroupByte(parsed.groupByte);
-              categoryPreviewColor = null;
-            }
-
-            return AlertDialog(
-              key: const Key('install_confirm_dialog'),
-              backgroundColor: StudioTheme.surfaceElevated,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: const BorderSide(color: StudioTheme.surfaceBorder),
-              ),
-              title: Row(
-                children: [
-                  const Icon(
-                    Icons.system_update_alt,
-                    size: 20,
-                    color: StudioTheme.colorCustom,
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Install Effect to Pedal',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              content: SizedBox(
-                width: 440,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _PreviewRow(label: 'Effect Name', value: parsed.name),
-                      _PreviewRow(
-                        label: 'Filename',
-                        value: normalizedFilename,
-                        monospace: true,
-                        valueColor: (!isFilenameValid || isProtected)
-                            ? StudioTheme.colorDisconnected
-                            : null,
-                      ),
-                      _PreviewRow(
-                        label: 'Companion Icon',
-                        value: normalizedZicFilename != null
-                            ? '$normalizedZicFilename (${ZoomFlashStorageInfo.formatByteCount(effectiveZicBytes!.length)})'
-                            : 'None',
-                        monospace: normalizedZicFilename != null,
-                        valueColor: normalizedZicFilename != null
-                            ? StudioTheme.colorConnected
-                            : Colors.white54,
-                      ),
-                      _PreviewRow(
-                        label: 'Category',
-                        value: categoryPreviewValue,
-                        valueColor: categoryPreviewColor,
-                      ),
-                      _PreviewRow(
-                        label: 'Effect ID',
-                        value: willRemapCategory
-                            ? '${parsed.effectId} (unchanged)'
-                            : parsed.effectId,
-                        monospace: true,
-                      ),
-                      _PreviewRow(
-                        label: 'Version',
-                        value: parsed.version?.isNotEmpty == true
-                            ? 'v${parsed.version}'
-                            : '—',
-                      ),
-                      _PreviewRow(
-                        label: 'Generation',
-                        value:
-                            '${_generationBadgeLabel(parsed.generation)} '
-                            '(Pedal: ${_generationBadgeLabel(targetGen)})',
-                        valueColor: isGenCompatible
-                            ? StudioTheme.colorConnected
-                            : StudioTheme.colorDirty,
-                      ),
-                      _PreviewRow(
-                        label: 'Total Size',
-                        value: normalizedZicFilename != null
-                            ? '${ZoomFlashStorageInfo.formatByteCount(totalIncomingBytes)} '
-                                '(.ZD2 ${ZoomFlashStorageInfo.formatByteCount(zd2Bytes.length)} + '
-                                '.ZIC ${ZoomFlashStorageInfo.formatByteCount(effectiveZicBytes!.length)})'
-                            : ZoomFlashStorageInfo.formatByteCount(
-                                zd2Bytes.length,
-                              ),
-                      ),
-                      if (flashInfo != null) ...[
-                        _PreviewRow(
-                          label: 'Free Flash',
-                          value:
-                              '${ZoomFlashStorageInfo.formatByteCount(flashInfo.freeBytes)} '
-                              '→ ~${ZoomFlashStorageInfo.formatByteCount(math.max(0, projectedFree!))} projected',
-                          valueColor: breachesFloor
-                              ? StudioTheme.colorDisconnected
-                              : (projectedFree < _flashWarningThresholdBytes
-                                  ? StudioTheme.colorDirty
-                                  : StudioTheme.colorConnected),
-                        ),
-                      ] else
-                        const _PreviewRow(
-                          label: 'Free Flash',
-                          value: 'Will be verified before writing (100 KiB floor)',
-                          valueColor: Colors.white70,
-                        ),
-                      if (!isFilenameValid) ...[
-                        const SizedBox(height: 8),
-                        _buildDialogAlertBox(
-                          color: StudioTheme.colorDirty,
-                          icon: Icons.info_outline,
-                          text:
-                              '"$normalizedFilename" is not a valid Zoom 8.3 filename. '
-                              'Rename the file to 1–8 uppercase letters, numbers, or underscores ending in .ZD2 (for example, MY_FX.ZD2).',
-                        ),
-                      ],
-                      if (isProtected) ...[
-                        const SizedBox(height: 8),
-                        _buildDialogAlertBox(
-                          color: StudioTheme.colorDirty,
-                          icon: Icons.lock_outline,
-                          text:
-                              '"$normalizedFilename" is a protected Zoom system file and cannot be overwritten. '
-                              'Select a different effect file instead.',
-                        ),
-                      ],
-                      if (!isGenCompatible) ...[
-                        const SizedBox(height: 8),
-                        _buildDialogAlertBox(
-                          color: StudioTheme.colorDirty,
-                          icon: Icons.info_outline,
-                          text:
-                              'This .ZD2 targets ${_generationBadgeLabel(parsed.generation)}, while the connected pedal is '
-                              '${family.displayName} (${_generationBadgeLabel(targetGen)}). '
-                              'Choose a ${_generationBadgeLabel(targetGen)} .ZD2 file to install on this pedal.',
-                        ),
-                      ],
-                      if (collisionMessage != null) ...[
-                        const SizedBox(height: 8),
-                        _buildDialogAlertBox(
-                          color: StudioTheme.colorDirty,
-                          icon: Icons.info_outline,
-                          text: collisionMessage,
-                        ),
-                      ],
-                      if (breachesFloor) ...[
-                        const SizedBox(height: 8),
-                        _buildDialogAlertBox(
-                          color: StudioTheme.colorDirty,
-                          icon: Icons.storage,
-                          text:
-                              'Not enough free flash space: installing here would leave less than the 100 KiB safety reserve. '
-                              'Remove an unused effect on the pedal first to free space.',
-                        ),
-                      ],
-                      if (remapPlan.canRemap && !hasBlockingIssue) ...[
-                        const SizedBox(height: 8),
-                        Material(
-                          color: StudioTheme.colorConnected
-                              .withValues(alpha: 0.08),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            side: BorderSide(
-                              color: StudioTheme.colorConnected
-                                  .withValues(alpha: 0.45),
-                            ),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            child: SwitchListTile(
-                              key: const Key('install_remap_category_toggle'),
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              activeThumbColor: StudioTheme.colorConnected,
-                              value: remapCategoryToDevice,
-                              onChanged: (v) => setDialogState(
-                                () => remapCategoryToDevice = v,
-                              ),
-                              title: Text(
-                                'Place in native category on pedal (${remapPlan.targetCategory!.hardwareName})',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              subtitle: Text(
-                                'Remaps only the uploaded .ZD2 group byte '
-                                '(${ZoomDeviceCategory.formatGroupByte(remapPlan.originalGroupByte)} → '
-                                '${remapPlan.targetCategory!.formattedGroupByte}) & CRC32 in memory. '
-                                'Effect ID and local library file stay untouched.',
-                                style: const TextStyle(
-                                  fontSize: 10.5,
-                                  color: Colors.white70,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (isExactOverwrite && !hasBlockingIssue) ...[
-                        const SizedBox(height: 8),
-                        _buildDialogAlertBox(
-                          color: StudioTheme.colorDirty,
-                          icon: Icons.warning_amber_rounded,
-                          text:
-                              '"$normalizedFilename" (${parsed.effectId}) is already installed '
-                              'on this pedal. Confirm below to overwrite it.',
-                        ),
-                        CheckboxListTile(
-                          key: const Key('install_confirm_overwrite_checkbox'),
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          activeColor: StudioTheme.colorDirty,
-                          value: overwriteConfirmed,
-                          onChanged: (v) => setDialogState(
-                            () => overwriteConfirmed = v ?? false,
-                          ),
-                          title: const Text(
-                            'Overwrite existing effect on pedal',
-                            style: TextStyle(fontSize: 12, color: Colors.white),
-                          ),
-                        ),
-                      ],
-                      if (normalizedZicFilename == null &&
-                          !hasBlockingIssue) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          key: const Key('install_no_zic_note'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: StudioTheme.surface,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: StudioTheme.surfaceBorder,
-                            ),
-                          ),
-                          child: const Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(
-                                Icons.info_outline,
-                                size: 14,
-                                color: Colors.white60,
-                              ),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'No companion .ZIC icon attached. Install can proceed, '
-                                  'and the pedal LCD will display an unlabeled tile until a matching .ZIC is added.',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.white70,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 10),
-                      _buildDialogAlertBox(
-                        color: StudioTheme.colorCustom,
-                        icon: Icons.shield_outlined,
-                        text:
-                            'Safety: FLST_SEQ.ZT2 (and any overwritten .ZD2) and companion .ZIC will be '
-                            'backed up locally before writing, with read-back verification '
-                            'and automatic rollback on write failure.',
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  key: const Key('cancel_install_to_pedal_button'),
-                  onPressed: () => Navigator.of(dialogContext).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton.icon(
-                  key: const Key('confirm_install_to_pedal_button'),
-                  icon: const Icon(Icons.upload, size: 15),
-                  label: Text(isExactOverwrite ? 'Overwrite on Pedal' : 'Install to Pedal'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: isExactOverwrite
-                        ? StudioTheme.colorDirty
-                        : StudioTheme.colorCustom,
-                    foregroundColor: Colors.black,
-                    textStyle: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  onPressed: canConfirm
-                      ? () => Navigator.of(dialogContext).pop(true)
-                      : null,
-                ),
-              ],
-            );
-          },
-        );
-      },
+      normalizedFilename: normalizedFilename,
+      parsed: parsed,
+      zd2Bytes: zd2Bytes,
+      zicBytes: effectiveZicBytes,
+      activeFamily: _connection.activeFamily,
+      installedFlstEntries: _connection.installedFlstEntries,
+      flashStorageInfo: _connection.flashStorageInfo,
+      zemDatabase: _activeZemDatabase,
     );
 
-    if (confirmed != true || !mounted) return;
+    if (confirmation == null || !mounted) return;
 
     setState(() {
       _isBusy = true;
@@ -1688,8 +1318,11 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
         filename: normalizedFilename,
         zd2Bytes: zd2Bytes,
         zicBytes: effectiveZicBytes,
-        allowOverwrite: isExactOverwrite,
-        remapCategoryToDevice: remapPlan.canRemap && remapCategoryToDevice,
+        allowOverwrite: confirmation.isExactOverwrite,
+        remapCategoryToDevice: confirmation.remapCategoryToDevice,
+        zemDatabase: _activeZemDatabase,
+        remapPlan: confirmation.plan,
+        allowIncompatibleOverride: confirmation.allowIncompatibleOverride,
       );
       await _loadEntries();
       await _loadBackups();
@@ -1697,16 +1330,36 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
       final iconSuffix = result.zicFilename != null
           ? ' + ${result.zicFilename}'
           : '';
-      final remapSuffix = result.wasCategoryRemapped &&
-              result.targetCategoryName != null &&
-              result.targetGroupByte != null
-          ? ' Placed in ${result.targetCategoryName} '
-              '(${ZoomDeviceCategory.formatGroupByte(result.targetGroupByte!)}).'
+      final patchDetails = <String>[];
+      if (result.wasTargetMaskPatched && result.targetMask != null) {
+        final target0xC = FlstSeqParser.formatEffectId(
+          ZemEffectDatabase.byteSwap32(result.targetMask!),
+        );
+        patchDetails.add('0x0C patched to $target0xC');
+      }
+      if (result.wasCategoryRemapped &&
+          result.targetCategoryName != null &&
+          result.targetGroupByte != null) {
+        patchDetails.add(
+          'Placed in ${result.targetCategoryName} '
+          '(${ZoomDeviceCategory.formatGroupByte(result.targetGroupByte!)})',
+        );
+      }
+      if (result.wasEffectIdPatched && result.targetEffectId != null) {
+        final targetHex = FlstSeqParser.formatEffectId(result.targetEffectId!);
+        patchDetails.add(
+          result.collisionResolvedWithAltIndex
+              ? 'Alt ID $targetHex (collision avoided)'
+              : 'ID $targetHex',
+        );
+      }
+      final patchSuffix = patchDetails.isNotEmpty
+          ? ' ${patchDetails.join('. ')}.'
           : '';
       setState(() {
         _operationSuccessBanner =
             '${result.wasOverwrite ? 'Overwrote' : 'Installed'} '
-            '"${result.parsedEffect.name}" (${result.filename}$iconSuffix) on pedal.$remapSuffix '
+            '"${result.parsedEffect.name}" (${result.filename}$iconSuffix) on pedal.$patchSuffix '
             'FLST_SEQ.ZT2 backed up locally.';
       });
     } on ZoomEffectSafetyException catch (e) {
@@ -2339,18 +1992,6 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           row.entry.filename.toLowerCase().contains(query) ||
           row.normalizedId.toLowerCase().contains(query);
     }).toList();
-  }
-
-  bool _isEntryGenerationCompatible(
-    CustomEffectEntry entry,
-    DeviceFamily family,
-  ) {
-    final targetGen = family.generation;
-    if (targetGen != DeviceGeneration.zoomMsPlus &&
-        targetGen != DeviceGeneration.zoomFour) {
-      return false;
-    }
-    return entry.generation == targetGen;
   }
 
   String _generationBadgeLabel(DeviceGeneration? gen) {
@@ -4407,17 +4048,41 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     final hasBinary = _hasBinaryByStorageKey[entry.storageKey] ?? false;
     final hasZicBinary = _hasZicByStorageKey[entry.storageKey] ?? false;
     final hasZic = hasZicBinary || entry.hasZic;
-    final isGenCompatible =
-        _isEntryGenerationCompatible(entry, _connection.activeFamily);
-    final canInstall = hasBinary && isGenCompatible && !isMutatingDisabled;
+    final targetGen = _connection.activeFamily.generation;
+    final isSupportedTarget =
+        targetGen == DeviceGeneration.zoomMsPlus ||
+        targetGen == DeviceGeneration.zoomFour;
+    final targetPedal = ZemPedalTarget.fromDeviceFamily(_connection.activeFamily);
+    final zemDb = _activeZemDatabase;
+    final int? parsedEntryId = int.tryParse(
+      entry.effectId.replaceFirst(RegExp(r'^0[xX]'), ''),
+      radix: 16,
+    );
+    final ZemEffectVariant? zemVariant = (zemDb != null && targetPedal != null)
+        ? zemDb.resolvePreDownload(
+            stemOrFile: entry.sourceFilename ?? entry.name,
+            effectId: parsedEntryId,
+            version: entry.version,
+            preferredPedal: targetPedal,
+          )
+        : null;
+    final ZemCompatibilityFlag zemCompat =
+        (zemVariant != null && targetPedal != null)
+            ? zemVariant.compatibilityFor(targetPedal)
+            : ZemCompatibilityFlag.unknown;
+    final int? zemPriority =
+        (zemVariant != null && targetPedal != null)
+            ? zemVariant.priorityFor(targetPedal)
+            : null;
+    final canInstall = hasBinary && isSupportedTarget && !isMutatingDisabled;
 
     final String installTooltip;
     if (!hasBinary) {
       installTooltip =
           'Raw .ZD2 binary not cached locally (metadata-only entry). Re-import the .ZD2 file to install.';
-    } else if (!isGenCompatible) {
+    } else if (!isSupportedTarget) {
       installTooltip =
-          'Incompatible generation ($genLabel) for ${_connection.activeFamily.displayName}.';
+          '${_connection.activeFamily.displayName} does not support .ZD2 installation.';
     } else if (isMutatingDisabled) {
       installTooltip = 'Transfer in progress.';
     } else {
@@ -4548,6 +4213,17 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                         ),
                       ),
                     ),
+                    if (zemVariant != null &&
+                        targetPedal != null &&
+                        (zemCompat != ZemCompatibilityFlag.unknown ||
+                            zemPriority == ZemEffectVariant.unavailablePriority))
+                      ZemCompatibilityBadge(
+                        key: Key('custom_effect_zem_badge_${entry.effectId}'),
+                        flag: zemCompat,
+                        priority: zemPriority,
+                        targetPedal: targetPedal,
+                        compact: true,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 3),

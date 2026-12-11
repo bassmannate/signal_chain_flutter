@@ -22,8 +22,8 @@ Signal Chain's Zoom MS Plus, Zoom Four, and Line 6 Bass POD Pro support was info
   Original web-based patch editor and librarian from which `signal_chain_flutter` was rewritten.
 - **zoom-zt2 (mungewell)** — <https://github.com/mungewell/zoom-zt2>  
   Community reverse-engineering of Zoom `.ZD2` / `.ZT2` / `.ZPTC` binary formats, USB-MIDI file transfer (`FLST_SEQ.ZT2`), and MS Plus effect lists.
-- **Zoom MultiStomp Studio (`zoommultistompstudio.tongatron.org`)**, **Symbiosis (`sym.bios.is`)**, **Zoom Effect Manager**, and **StompHacks**  
-  Community effect parameter mappings, `.zptc` / model-suffixed Symbiosis patch formats, and Zoom MS+ / ZDL7 protocol documentation.
+- **Zoom MultiStomp Studio (`zoommultistompstudio.tongatron.org`)**, **Symbiosis (`sym.bios.is`)**, **Zoom Effect Manager (ZEM)**, and **StompHacks**  
+  Community effect parameter mappings, `.zptc` / model-suffixed Symbiosis patch formats, Zoom MS+ / ZDL7 protocol documentation, and the **Zoom Effect Manager (ZEM) Effects ZD2 Database** (`Effects ZD2`, `Effects ZD2 - priority`, `Effects ZD2 - index selection`, and `Types ZD2` tables, used to build Signal Chain's offline compatibility, `0x0C` target mask, `O`/`A` index selection, and per-pedal category metadata in `assets/data/zem_effects_zd2.json`).
 - **Line 6 Bass POD Pro MIDI / SysEx Documentation**  
   Community-documented Line 6 (`0x0E41` / `0x02`) SysEx framing and 36-slot (`1A`–`9D`) program dump specifications.
 

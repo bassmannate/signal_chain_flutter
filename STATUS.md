@@ -1,12 +1,38 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.6.0` In Progress — Phase 3A Completed: ZEM-Powered `.ZD2` In-Memory Binary Remapper (`0x0C` + `0x5F` + `0x60`), `ZoomOnboardEffectManager` Wiring & `alt. index` Reverse-Lookup  
-**Active Milestone:** `v1.6.0` Cross-Model Effect ID Collision Resolution (Phase 3A Complete; Next Up: Phase 3B Dialog UI Integration)  
-**Last Updated:** 2026-12-10
+**Current Status:** `v1.6.0` (`1.6.0+7`) **Release Ready** — ZEM Effects `.ZD2` Offline Database, Cross-Pedal `0x0C`/`0x5F`/`0x60` Remapping, `O`/`A` Collision Auto-Resolution & Compatibility Guardrails  
+**Active Milestone:** `v1.6.0` Release Ready (Hardware-Verified on `MS-60B+`)  
+**Last Updated:** 2026-12-11
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 Release `v1.6.0` (`1.6.0+7`) — ZEM Effects `.ZD2` Offline Database, Cross-Pedal `0x0C`/`0x5F`/`0x60` Remapping & `O`/`A` Collision Auto-Resolution
+*Status:* **Release Ready** *(Bumped `pubspec.yaml`, `AppInfo.version`, packaging metadata, `README.md`, `THIRD_PARTY_NOTICES.md`, and `fastlane/metadata/android/en-US/changelogs/7.txt` to `1.6.0+7`; zero external `pub.dev` dependencies; `flutter analyze --no-pub` 0 issues; `flutter test --no-pub` 683 passing tests)*
+- [x] **Offline ZEM Effects `.ZD2` Database (`Phase 2`):** Pure Python 3 stdlib importer (`tool/import_zem_zd2.py`) generating bundled `assets/data/zem_effects_zd2.json` (`870` effect variants, `22` `Types ZD2` mappings) and `ZemEffectDatabase` with O(1) Effect ID, `alt. index`, and pre-download stem resolution.
+- [x] **In-Memory `.ZD2` Header Remapper & `alt. index` Reverse-Lookup (`Phase 3A`):** `Zd2HeaderPatcher` (`0x0C` target mask patching, `0x5F` `Types ZD2` category placement, `0x60` `O`/`A` Effect ID selection & `FLST_SEQ.ZT2` collision auto-resolution) wired into `ZoomOnboardEffectManager` and `DeviceConnectionController`, plus `EffectCatalogRegistry` and `PatchEffectCompatibility` `alt. index` reverse-lookup.
+- [x] **ZEM Compatibility UI & Offline HGL Archive Enrichment (`Phase 3B`):** `ZemCompatibilityBadge`, unified `showZd2InstallConfirmationDialog` binary patch preview with interactive `O`/`A` selector, `n` / priority `255` incompatibility guardrail, offline `HglArchiveBrowserDialog` enrichment, `"Hide incompatible (n)"` filter, and direct pedal installation.
+- [x] **Hardware Verification (`Zoom MS-60B+`):** Verified cross-pedal `BitCrush` install, patch load, and clean uninstall on physical `MS-60B+` hardware.
+
+---
+
+### 🟢 `v1.6.0` Phase 3B — Editor Dialog ZEM Integration (`CustomEffectsDialog`, `HglArchiveBrowserDialog`, `HglArchiveClient`)
+*Status:* **Completed** *(Zero external `pub.dev` dependencies; local `.ZD2` files never mutated on disk)*
+- [x] **Clean `ZemEffectDatabase` Injection & Graceful Asset Fallback (`lib/features/editor/custom_effects_dialog.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`, `lib/core/archive/hgl_archive_client.dart`):**
+  * Added optional `ZemEffectDatabase? zemDatabase` parameters to `CustomEffectsDialog`, `HglArchiveBrowserDialog`, and `HglArchiveClient` (falling back to `EffectCatalogRegistry.zemDatabase` or asynchronous `ZemEffectDatabase.loadFromAsset()`, degrading gracefully when assets are unavailable in minimal test harnesses).
+  * Passed the active `ZemEffectDatabase` through from `CustomEffectsDialog` to `HglArchiveBrowserDialog` and `DeviceConnectionController.installEffectOnPedal(...)` alongside the live `Zd2RemapPlan` and `allowIncompatibleOverride` flag.
+- [x] **Shared ZEM Compatibility Pill & Transparent Binary Patch Preview Dialog (`lib/features/editor/zem_compatibility_ui.dart`, `lib/features/editor/custom_effects_dialog.dart`, `lib/core/zd2/zd2_header_patcher.dart`):**
+  * Added color-coded `ZemCompatibilityBadge` (`Stock (✔)`, `Compatible (c)`, `Likely Compatible (pc)`, `0xC Header Patch (rc)`, `Likely 0xC Patch (prc)`, `Incompatible (n)`, `Uncataloged`) with human-readable explanations and ZEM priority weights (`0..255`).
+  * Built unified `showZd2InstallConfirmationDialog` backed by live `Zd2HeaderPatcher.planRemap(...)` previewing `0x0C` target mask patches (e.g., `0x07000000 → 0x90000000`), ZEM `Types ZD2` `0x5F` category remapping, and `0x60` Effect ID mode (`Original (O)` vs `Alternative (A)`) with collision auto-resolution (`O → A`) callouts and a live `O`/`A` override selector control.
+  * Implemented the ZEM `n` / priority `255` guardrail displaying a prominent red warning banner and disabling **Install to Pedal** until the explicit *"Install anyway (marked incompatible in ZEM database)"* confirmation checkbox is checked.
+- [x] **Offline ZEM Enrichment, Compatibility Filter & Direct Install in `HglArchiveBrowserDialog` & `HglArchiveClient` (`lib/core/archive/hgl_archive_client.dart`, `lib/features/editor/hgl_archive_browser_dialog.dart`):**
+  * Wired `ZemEffectDatabase.resolvePreDownload(...)` (`HglArchiveTarget` + `<STEM>.ZD2` + `entry.effectId`) into offline metadata resolution (`resolveLocalMetadata`, `fetchCatalog`, `enrichCatalogWithZem`) to populate canonical ZEM effect names, `Types ZD2` categories, and descriptions with zero extra HTTP calls while preserving cached `TXE1` descriptions and prioritizing exact ZEM filename matches over cross-family ID fallbacks.
+  * Added compact per-row ZEM compatibility badges (`✔`, `c`, `pc`, `rc`, `prc`, `n`), a subtle *"Hide incompatible (n)"* `FilterChip` (off by default) to filter out incompatible variants like `*88.ZD2`, and direct pedal **Install** actions from `HglArchiveBrowserDialog` sharing the exact same `Zd2RemapPlan` and incompatibility guardrail.
+- [x] **Automated Verification:**
+  * Added 5 new widget tests across `test/features/editor/custom_effects_ui_test.dart` and `test/features/editor/hgl_archive_browser_dialog_test.dart` covering `rc` badge + `0x0C`/`0x5F`/`0x60` patch preview & `O`/`A` toggle, live `FLST_SEQ.ZT2` `O → A` collision auto-resolution, `n` / priority `255` override guardrail, offline ZEM badge/metadata enrichment with zero extra HTTP + `TXE1` preservation + *"Hide incompatible (n)"* filtering, and direct pedal installation from `HglArchiveBrowserDialog`.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **683 passing tests** (0 failures).
 
 ### 🟢 `v1.6.0` Phase 3A — ZEM-Powered `.ZD2` In-Memory Binary Remapper, `ZoomOnboardEffectManager` Wiring & `alt. index` Reverse-Lookup
 *Status:* **Completed** *(Zero external `pub.dev` dependencies; zero dialog UI changes — UI integration is Phase 3B; local `.ZD2` files never mutated on disk)*
@@ -54,10 +80,6 @@
   * Added widget test in `test/features/about/about_diagnostics_dialog_test.dart` verifying acknowledgments, trademark disclaimer, and `LicensePage` navigation.
   * `flutter analyze --no-pub`: **0 issues found**.
   * `flutter test --no-pub`: **651 passing tests** (0 failures).
-
-### 🔜 Upcoming `v1.6.0` Top Priority — Cross-Model Effect ID Collision Resolution
-*Status:* **Planned (Top Priority for `v1.6.0`)**
-- [ ] **Cross-Model Effect ID Collision Resolution:** Resolve 32-bit Effect ID collisions when installing cross-model `.ZD2` effects onto a single pedal once Zoom Effect Manager publishes its JSON effect-selection table.
 
 ---
 
