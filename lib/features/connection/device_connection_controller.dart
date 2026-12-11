@@ -11,7 +11,9 @@ import '../../core/midi/mock_midi_transport.dart';
 import '../../core/storage/custom_effect_repository.dart';
 import '../../core/storage/flst_backup_repository.dart';
 import '../../core/zd2/flst_seq_parser.dart';
+import '../../core/zd2/zd2_header_patcher.dart';
 import '../../core/zd2/zd2_parser.dart';
+import '../../core/zd2/zem_effect_database.dart';
 import '../../models/bank_slot_descriptor.dart';
 import '../../models/device_family.dart';
 import '../../models/patch.dart';
@@ -1210,6 +1212,9 @@ class DeviceConnectionController extends ChangeNotifier {
     Uint8List? zicBytes,
     bool allowOverwrite = false,
     bool remapCategoryToDevice = true,
+    ZemEffectDatabase? zemDatabase,
+    Zd2RemapPlan? remapPlan,
+    bool allowIncompatibleOverride = false,
   }) async {
     final lockToken = _acquireOnboardEffectLockOrThrow('install effect');
     final family = _activeFamily;
@@ -1230,6 +1235,9 @@ class DeviceConnectionController extends ChangeNotifier {
         activeFamily: family,
         allowOverwrite: allowOverwrite,
         remapCategoryToDevice: remapCategoryToDevice,
+        zemDatabase: zemDatabase ?? EffectCatalogRegistry.zemDatabase,
+        remapPlan: remapPlan,
+        allowIncompatibleOverride: allowIncompatibleOverride,
         onProgress: (progress) {
           if (_isDisposed) return;
           _onboardEffectOperationStatus = progress.message;

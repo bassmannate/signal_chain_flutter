@@ -253,9 +253,10 @@ class Zd2Parser {
   static const int _zoomFourTargetMask = 0x0000000F;
 
   /// Verified `.ZD2` MS+ target mask bits
-  /// (`mungewell/zoom-zt2/master/zoomzt2.py`):
-  /// `0x0080` (MS-50G+/MS-60B+/MS-70CDR+), `0x0100` (MS-200D+),
-  /// `0x0200` (MS-80IR+).
+  /// (`mungewell/zoom-zt2/master/zoomzt2.py` and ZEM `Effects ZD2`):
+  /// `0x0080` (`0x80000000` BE, plus `0x0090` / `0x90000000` BE for
+  /// MS-50G+/MS-70CDR+ and `0x00A0` / `0xA0000000` BE for MS-60B+),
+  /// `0x0100` (MS-200D+), `0x0200` (MS-80IR+).
   static const int _zoomMsPlusTargetMask = 0x00000380;
 
   /// System/non-knob PRME parameter names that must be excluded so knob indices

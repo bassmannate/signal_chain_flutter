@@ -10,7 +10,9 @@ import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
 import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
 import 'package:signal_chain_flutter/core/storage/flst_backup_repository.dart';
+import 'package:signal_chain_flutter/core/zd2/zd2_header_patcher.dart';
 import 'package:signal_chain_flutter/core/zd2/zd2_parser.dart';
+import 'package:signal_chain_flutter/core/zd2/zem_effect_database.dart';
 import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
 import 'package:signal_chain_flutter/features/editor/custom_effects_dialog.dart';
 import 'package:signal_chain_flutter/features/editor/effect_bank_palette_widget.dart';
@@ -2602,6 +2604,9 @@ class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
     Uint8List? zicBytes,
     bool allowOverwrite = false,
     bool remapCategoryToDevice = true,
+    ZemEffectDatabase? zemDatabase,
+    Zd2RemapPlan? remapPlan,
+    bool allowIncompatibleOverride = false,
     void Function(ZoomEffectOperationProgress)? onProgress,
     void Function(bool suppressed)? onSuppressLiveDispatch,
     bool Function()? isCancelled,
@@ -2616,6 +2621,9 @@ class _StubOnboardEffectManager extends ZoomOnboardEffectManager {
       zicBytes: zicBytes,
       allowOverwrite: allowOverwrite,
       remapCategoryToDevice: remapCategoryToDevice,
+      zemDatabase: zemDatabase,
+      remapPlan: remapPlan,
+      allowIncompatibleOverride: allowIncompatibleOverride,
       onProgress: onProgress,
       onSuppressLiveDispatch: onSuppressLiveDispatch,
       isCancelled: isCancelled,

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,7 +7,9 @@ import 'package:signal_chain_flutter/core/midi/midi_message.dart';
 import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
 import 'package:signal_chain_flutter/core/storage/flst_backup_repository.dart';
+import 'package:signal_chain_flutter/core/zd2/zd2_header_patcher.dart';
 import 'package:signal_chain_flutter/core/zd2/zd2_parser.dart';
+import 'package:signal_chain_flutter/core/zd2/zem_effect_database.dart';
 import 'package:signal_chain_flutter/models/device_family.dart';
 import 'package:signal_chain_flutter/protocols/zoom_file_transfer_service.dart';
 import 'package:signal_chain_flutter/protocols/zoom_onboard_effect_manager.dart';
@@ -1379,6 +1382,291 @@ void main() {
               h.transport.sentMessages.where(_isWriteOrDeleteSysEx),
               isEmpty,
             );
+          },
+        );
+      });
+
+      group('ZEM Remapping, O/A Collision Resolution & Incompatibility Guards', () {
+        late ZemEffectDatabase zemDb;
+
+        setUpAll(() {
+          zemDb = ZemEffectDatabase.fromJsonString(
+            File('assets/data/zem_effects_zd2.json').readAsStringSync(),
+          );
+        });
+
+        test(
+          'installs rc cross-pedal .ZD2 (0x07000000 -> 0x90000000, 0x5F Types ZD2, 0x60 altIndex) '
+          'with valid CRC32, registers effective post-patch ID & group in FLST_SEQ.ZT2, and leaves input bytes untouched',
+          () async {
+            final flstWithSfx = buildSyntheticFlstSeq(
+              deviceName: 'MS-60B+',
+              groups: const [
+                (
+                  groupByte: 0x01,
+                  includeCloseMarker: true,
+                  entries: [
+                    (
+                      filename: 'DYN_COMP.ZD2',
+                      version: '1.10',
+                      effectId: 0x01000010,
+                      installed: true,
+                    ),
+                  ],
+                ),
+                (
+                  groupByte: 0x09, // SFX on MS-60B+
+                  includeCloseMarker: true,
+                  entries: [],
+                ),
+              ],
+            );
+
+            final h = await createHarness(
+              initialFiles: {
+                'FLST_SEQ.ZT2': flstWithSfx,
+              },
+            );
+
+            // BitCrush v1.00 (Zoom Four 0x07000000, 0x07000060, group 0x07 SFX)
+            // ZEM MS-60B+: rc -> 0x90000000, A -> 0x07FE00F0, Types ZD2 SFX -> 0x09
+            final bitcrushFourBytes = _buildValidZd2(
+              targetMask: 0x00000007,
+              version: '1.00',
+              groupByte: 0x07,
+              effectId: 0x07000060,
+              name: 'BitCrush',
+              groupName: 'SFX',
+            );
+            final inputSnapshot = Uint8List.fromList(bitcrushFourBytes);
+
+            final result = await h.manager.installEffect(
+              filename: 'BITCRUSH.ZD2',
+              zd2Bytes: bitcrushFourBytes,
+              activeFamily: DeviceFamily.zoomMs60bPlus,
+              zemDatabase: zemDb,
+            );
+
+            expect(result.wasTargetMaskPatched, isTrue);
+            expect(result.originalTargetMask, equals(0x00000007));
+            expect(result.targetMask, equals(0x00000090));
+            expect(result.wasCategoryRemapped, isTrue);
+            expect(result.originalGroupByte, equals(0x07));
+            expect(result.targetGroupByte, equals(0x09));
+            expect(result.wasEffectIdPatched, isTrue);
+            expect(result.originalEffectId, equals(0x07000060));
+            expect(result.targetEffectId, equals(0x07FE00F0));
+
+            // Uploaded .ZD2 on pedal flash has patched 0x0C, 0x5F, 0x60 & valid CRC32
+            final uploaded = h.device.readFile('BITCRUSH.ZD2')!;
+            final uploadedParsed = Zd2Parser.parse(
+              uploaded,
+              sourceFilename: 'BITCRUSH.ZD2',
+            );
+            expect(uploadedParsed.targetMask, equals(0x00000090));
+            expect(uploadedParsed.generation, equals(DeviceGeneration.zoomMsPlus));
+            expect(uploadedParsed.groupByte, equals(0x09));
+            expect(uploadedParsed.intEffectId, equals(0x07FE00F0));
+            expect(uploadedParsed.checksumValid, isTrue);
+
+            // FLST_SEQ.ZT2 registers the effective post-patch ID (0x07FE00F0) & group (0x09)
+            final entry = result.flstParseResult.installedEntries
+                .singleWhere((e) => e.filename == 'BITCRUSH.ZD2');
+            expect(entry.intEffectId, equals(0x07FE00F0));
+            expect(entry.groupByte, equals(0x09));
+
+            // Original caller buffer must never be mutated in place
+            expect(bitcrushFourBytes, equals(inputSnapshot));
+          },
+        );
+
+        test(
+          'auto-resolves FLST_SEQ.ZT2 ID collision from O -> A when altIndex is free, '
+          'and still throws collision when both O and A are occupied',
+          () async {
+            // BitCrush v1.00 (0x90000000, O = 0x07000050, A = 0x07FE00F1):
+            // Default on MS-50G+ is O (0x07000050).
+            final bitcrushMsBytes = _buildValidZd2(
+              targetMask: 0x00000090,
+              version: '1.00',
+              groupByte: 0x07,
+              effectId: 0x07000050,
+              name: 'BitCrush',
+              groupName: 'SFX',
+            );
+
+            // 1. Only O (0x07000050) is occupied by OTHER.ZD2 -> auto-switches to A (0x07FE00F1)
+            final flstOneCollision = buildSyntheticFlstSeq(
+              deviceName: 'MS-50G+',
+              groups: const [
+                (
+                  groupByte: 0x07,
+                  includeCloseMarker: true,
+                  entries: [
+                    (
+                      filename: 'OTHER.ZD2',
+                      version: '1.00',
+                      effectId: 0x07000050,
+                      installed: true,
+                    ),
+                  ],
+                ),
+              ],
+            );
+            final h1 = await createHarness(
+              initialFiles: {
+                'FLST_SEQ.ZT2': flstOneCollision,
+                'OTHER.ZD2': _buildValidZd2(
+                  targetMask: 0x00000090,
+                  groupByte: 0x07,
+                  effectId: 0x07000050,
+                  name: 'OtherFX',
+                  groupName: 'SFX',
+                ),
+              },
+            );
+
+            final resolved = await h1.manager.installEffect(
+              filename: 'BITCRUSH.ZD2',
+              zd2Bytes: bitcrushMsBytes,
+              activeFamily: DeviceFamily.zoomMs50gPlus,
+              zemDatabase: zemDb,
+            );
+            expect(resolved.collisionResolvedWithAltIndex, isTrue);
+            expect(resolved.wasEffectIdPatched, isTrue);
+            expect(resolved.targetEffectId, equals(0x07FE00F1));
+            final installedEntry = resolved.flstParseResult.installedEntries
+                .singleWhere((e) => e.filename == 'BITCRUSH.ZD2');
+            expect(installedEntry.intEffectId, equals(0x07FE00F1));
+
+            // 2. Both O (0x07000050) and A (0x07FE00F1) are occupied -> throws collision
+            final flstBothCollisions = buildSyntheticFlstSeq(
+              deviceName: 'MS-50G+',
+              groups: const [
+                (
+                  groupByte: 0x07,
+                  includeCloseMarker: true,
+                  entries: [
+                    (
+                      filename: 'OTHER.ZD2',
+                      version: '1.00',
+                      effectId: 0x07000050,
+                      installed: true,
+                    ),
+                    (
+                      filename: 'TAKEN_A.ZD2',
+                      version: '1.00',
+                      effectId: 0x07FE00F1,
+                      installed: true,
+                    ),
+                  ],
+                ),
+              ],
+            );
+            final h2 = await createHarness(
+              initialFiles: {
+                'FLST_SEQ.ZT2': flstBothCollisions,
+              },
+            );
+
+            await expectLater(
+              h2.manager.installEffect(
+                filename: 'BITCRUSH.ZD2',
+                zd2Bytes: bitcrushMsBytes,
+                activeFamily: DeviceFamily.zoomMs50gPlus,
+                zemDatabase: zemDb,
+              ),
+              throwsA(
+                isA<ZoomEffectSafetyException>().having(
+                  (e) => e.code,
+                  'code',
+                  ZoomEffectSafetyErrorCode.collision,
+                ),
+              ),
+            );
+            expect(
+              h2.transport.sentMessages.where(_isWriteOrDeleteSysEx),
+              isEmpty,
+            );
+          },
+        );
+
+        test(
+          'rejects n / priority 255 (OPTCMP88.ZD2) by default with zero MIDI traffic and allows install when allowIncompatibleOverride is true',
+          () async {
+            final optCmp88Bytes = _buildValidZd2(
+              targetMask: 0x00000008,
+              version: '1.00',
+              groupByte: 0x01,
+              effectId: 0x01090080,
+              name: 'OptComp',
+              groupName: 'DYNAMICS',
+            );
+            final snapshot = Uint8List.fromList(optCmp88Bytes);
+
+            final h = await createHarness();
+
+            // Default: rejected pre-flight with incompatibleEffect and zero MIDI traffic
+            await expectLater(
+              h.manager.installEffect(
+                filename: 'OPTCMP88.ZD2',
+                zd2Bytes: optCmp88Bytes,
+                activeFamily: DeviceFamily.zoomMs60bPlus,
+                zemDatabase: zemDb,
+              ),
+              throwsA(
+                isA<ZoomEffectSafetyException>()
+                    .having(
+                      (e) => e.code,
+                      'code',
+                      ZoomEffectSafetyErrorCode.incompatibleEffect,
+                    )
+                    .having(
+                      (e) => e.message,
+                      'message',
+                      contains('incompatible'),
+                    ),
+              ),
+            );
+            expect(h.transport.sentMessages, isEmpty);
+
+            // Explicit override: patches 0x0C to MS+ mask and installs cleanly
+            final plan = Zd2HeaderPatcher.planRemap(
+              parsed: Zd2Parser.parse(
+                optCmp88Bytes,
+                sourceFilename: 'OPTCMP88.ZD2',
+              ),
+              targetFamily: DeviceFamily.zoomMs60bPlus,
+              zemDatabase: zemDb,
+              sourceFilename: 'OPTCMP88.ZD2',
+            );
+            expect(plan.isIncompatible, isTrue);
+
+            final overrideResult = await h.manager.installEffect(
+              filename: 'OPTCMP88.ZD2',
+              zd2Bytes: optCmp88Bytes,
+              activeFamily: DeviceFamily.zoomMs60bPlus,
+              zemDatabase: zemDb,
+              remapPlan: plan,
+              allowIncompatibleOverride: true,
+            );
+
+            expect(overrideResult.wasTargetMaskPatched, isTrue);
+            expect(
+              overrideResult.parsedEffect.generation,
+              equals(DeviceGeneration.zoomMsPlus),
+            );
+            expect(overrideResult.parsedEffect.checksumValid, isTrue);
+            expect(overrideResult.parsedEffect.intEffectId, equals(0x01FE0041));
+            expect(
+              overrideResult.flstParseResult.installedEntries.any(
+                (e) =>
+                    e.filename == 'OPTCMP88.ZD2' &&
+                    e.intEffectId == 0x01FE0041,
+              ),
+              isTrue,
+            );
+            expect(optCmp88Bytes, equals(snapshot));
           },
         );
       });

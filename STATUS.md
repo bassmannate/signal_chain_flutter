@@ -1,12 +1,49 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.5.0` (`1.5.0+6`) Release Ready — Direct Zoom Handy Guitar Lab Archive Client, In-App Archive Browser, Automatic `.ZD2` + `.ZIC` Pairing & Human-Readable Name/Description Resolution  
-**Active Milestone:** `v1.5.0` (`1.5.0+6`) Release Ready — Next Up (`v1.6.0` Top Priority): Cross-Model Effect ID Collision Resolution (pending Zoom Effect Manager JSON effect-selection table)  
-**Last Updated:** 2026-12-03
+**Current Status:** `v1.6.0` In Progress — Phase 3A Completed: ZEM-Powered `.ZD2` In-Memory Binary Remapper (`0x0C` + `0x5F` + `0x60`), `ZoomOnboardEffectManager` Wiring & `alt. index` Reverse-Lookup  
+**Active Milestone:** `v1.6.0` Cross-Model Effect ID Collision Resolution (Phase 3A Complete; Next Up: Phase 3B Dialog UI Integration)  
+**Last Updated:** 2026-12-10
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟢 `v1.6.0` Phase 3A — ZEM-Powered `.ZD2` In-Memory Binary Remapper, `ZoomOnboardEffectManager` Wiring & `alt. index` Reverse-Lookup
+*Status:* **Completed** *(Zero external `pub.dev` dependencies; zero dialog UI changes — UI integration is Phase 3B; local `.ZD2` files never mutated on disk)*
+- [x] **ZEM-Powered `.ZD2` Header Planner & In-Memory Patcher (`lib/core/zd2/zd2_header_patcher.dart`, `lib/core/zd2/zd2_category_remapper.dart`, `lib/core/zd2/zd2_parser.dart`):**
+  * Added immutable `Zd2RemapPlan`, `Zd2PatchResult`, and `Zd2HeaderPatcher` combining `ParsedZd2Effect`, optional `ZemEffectDatabase` + `ZemPedalTarget`, live `FlstSeqDocument` entries, and explicit caller overrides (`forceOriginalIndex` / `forceAlternativeIndex` / `remapCategory` / `patchTargetMask`) while keeping all existing `Zd2CategoryRemapper` public APIs 100% backwards-compatible.
+  * Exposed ZEM compatibility flags (`✔`, `c`, `pc`, `rc`, `prc`, `n`, `unknown`) and numeric priority (`0..255`, treating `255` as unavailable on the target pedal).
+  * Implemented in-memory offset `0x0C` (`targetMask`) patching for `rc`/`prc` and non-MS+ cross-pedal installs (`0x90000000` big-endian `[0x90, 0x00, 0x00, 0x00]` / `0x00000090` LE, or `0xA0000000` / `0x000000A0` LE when ZEM specifies an `0xA0000000` sibling variant for the target pedal), verified with `Zd2Parser.parse()` recognizing both `0x00000090` and `0x000000A0` as `DeviceGeneration.zoomMsPlus`.
+  * Implemented offset `0x60` (`intEffectId`) `O` vs `A` selection defaulting to `ZemEffectVariant.indexSelectionFor(targetPedal)` with automatic `FLST_SEQ.ZT2` collision resolution (`O` -> `A` when `altIndex` is free, flagging `collisionResolvedWithAltIndex = true`, and reporting unresolved collision when both `O` and `A` are occupied).
+  * Resolved offset `0x5F` (`groupByte`) from `ZemEffectDatabase.resolveGroupByte(variant.typeInDevice, targetPedal)` first (e.g., `PITCH SHIFT` -> `0x07` on `MS-60B+` vs `0x06` on `MS-50G+`/`MS-70CDR+`) with fallback to semantic category mapping for uncataloged/homebrew `.ZD2` files.
+  * Recomputed inverted IEEE 802.3 CRC32 over `0x0C..payloadEnd` (preserving both `0x0C..EOF-16` trailer and `0x0C..EOF` trailer-less ranges) and verified every patched buffer via `Zd2Parser.parse()`.
+- [x] **Transactional `ZoomOnboardEffectManager` & Controller Wiring (`lib/protocols/zoom_onboard_effect_manager.dart`, `lib/features/connection/device_connection_controller.dart`):**
+  * Extended `installEffect(...)` and `DeviceConnectionController.installEffectOnPedal(...)` with optional `ZemEffectDatabase?`, `Zd2RemapPlan?`, and `bool allowIncompatibleOverride = false`, plus extended `ZoomEffectInstallResult` with post-patch `0x0C`/`0x5F`/`0x60` and collision-resolution metadata.
+  * Added `ZoomEffectSafetyErrorCode.incompatibleEffect` rejecting ZEM `n` / priority `255` variants before any MIDI traffic unless `allowIncompatibleOverride` is explicitly `true`.
+  * Reconciled `Zd2RemapPlan` against live `FLST_SEQ.ZT2` inside the write session, uploaded the in-memory patched `.ZD2` without mutating caller bytes, and registered the effective post-patch `intEffectId` and `groupByte` in `FLST_SEQ.ZT2`.
+- [x] **`alt. index` (`A`) Reverse-Lookup in `EffectCatalogRegistry` & `PatchEffectCompatibility` (`lib/protocols/catalogs/effect_catalog.dart`, `lib/core/compatibility/patch_effect_compatibility.dart`, `lib/main.dart`):**
+  * Added `EffectCatalogRegistry.setZemEffectDatabase`, `lookupZemVariantByAltIndex`, and `resolveAltIndexDefinition` resolving ZEM `alt. index` (`A`, e.g. `0x01FE0011` for `Comp` on `MS-60B+`) back to its canonical `EffectDefinition` (preserving the queried `alt. index` as `effectId` so patch slots, PTCF decode/encode, parameter editors, and Effect Palette routing work seamlessly without leaking into Line 6).
+  * Updated `PatchEffectCompatibility.analyze` (plus `findInstalledAltIndexFor`) to recognize installed `alt. index` effects and resolve missing `alt. index` slots to canonical names, parameter schemas, and model provenance labels.
+- [x] **Automated Verification:**
+  * Added 15 new unit tests across `test/core/zd2/zd2_header_patcher_test.dart`, `test/protocols/zoom_onboard_effect_manager_test.dart`, `test/protocols/catalogs/four_tier_resolution_test.dart`, and `test/core/compatibility/patch_effect_compatibility_test.dart`.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **678 passing tests** (0 failures).
+
+### 🟢 `v1.6.0` Phase 2 — Offline ZEM Effects `.ZD2` Database Ingestion & `ZemEffectDatabase` Lookup Service
+*Status:* **Completed** *(Zero external `pub.dev` dependencies; Python 3 stdlib-only importer)*
+- [x] **Zero-Dependency Python 3 Importer (`tool/import_zem_zd2.py`, `.gitignore`):**
+  * Parsed all four `.ZD2` worksheets (`Effects ZD2`, `Effects ZD2 - priority`, `Effects ZD2 - index selection`, `Types ZD2`) directly from `tool/input/zem_effects.xlsx` using only Python 3 standard library modules (`zipfile`, `xml.etree.ElementTree`, `json`, `argparse`, `pathlib`, `re`).
+  * Forward-filled blank `№` cells across grouped multi-variant rows, joined all 870 rows across the three effect sheets with 0 unmatched rows and 0 fallback hits, normalized 201 upstream `'pprc'` typos to `'prc'`, ignored `tool/input/` in `.gitignore`, and generated `assets/data/zem_effects_zd2.json` (870 variants + 22 device type mappings, `731.6 KiB`).
+- [x] **Bundled Asset Registration & Strongly Typed `ZemEffectDatabase` (`pubspec.yaml`, `lib/core/zd2/zem_effect_database.dart`):**
+  * Registered `assets/data/zem_effects_zd2.json` under `flutter: assets:` in `pubspec.yaml`.
+  * Implemented `ZemPedalTarget` (with `fromDeviceFamily` and `fromHglTarget`), `ZemCompatibilityFlag` (`isInstallable`, `requires0xCPatch`, `isLikelyOnly`, `label`, `explanation`), `ZemIndexChoice`, `ZemEffectVariant` (including `targetMaskLe` byte-swap helper and `recommendedEffectIdFor`), `ZemTypeMapping`, and `ZemEffectDatabase` (`fromJsonString` + `loadFromAsset`).
+  * Built O(1) lookup indexes (`byFileAndIndex`, `byIndex`, `byAltIndex`, `byFile`, `byZemNo`, `byTypeInDevice`) with `resolveVariant`, `resolvePreDownload`, and `resolveGroupByte`.
+- [x] **Verified Raw `0x0C..0x10` Header Layout Across Real `.ZD2` Binaries:**
+  * Confirmed across 152 real `.ZD2` files in `~/zoom_effects/` and `Zd2Parser` that ZEM's `0xC index` (`0x07000000`, `0x08000000`, `0x90000000`, `0xA0000000`) is written in raw file-order (big-endian) notation matching raw bytes `07 00 00 00` / `08 00 00 00` / `90 00 00 00` / `A0 00 00 00` (`uint32le` `targetMask` `0x00000007` / `0x00000008` / `0x00000090` / `0x000000A0`).
+- [x] **Automated Verification:**
+  * Added 12 unit tests in `test/core/zd2/zem_effect_database_test.dart` covering bundled JSON parsing, multi-variant disambiguation (`Comp` v1.40 vs v1.10, all 4 `OptComp` variants including `OPTCMP88.ZD2`), per-pedal `O` vs `A` index selection, `Types ZD2` group byte resolution (`PITCH SHIFT` -> `0x07` on `MS-60B+` vs `0x06` on `MS-50G+`/`MS-70CDR+`), reverse `altIndex` lookup, `255` priority unavailability, and pre-download stem resolution.
+  * `flutter analyze --no-pub`: **0 issues found**.
+  * `flutter test --no-pub`: **663 passing tests** (0 failures).
 
 ### 🟢 Documentation & Attribution Update (`THIRD_PARTY_NOTICES.md`, `README.md`, `AboutDiagnosticsDialog`)
 *Status:* **Completed** *(Zero external `pub.dev` dependencies)*

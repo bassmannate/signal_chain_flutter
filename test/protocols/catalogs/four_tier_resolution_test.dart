@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
+import 'package:signal_chain_flutter/core/zd2/zem_effect_database.dart';
 import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
 import 'package:signal_chain_flutter/features/editor/patch_editor_controller.dart';
 import 'package:signal_chain_flutter/models/device_family.dart';
@@ -337,6 +340,97 @@ void main() {
       expect(revertedSlot.parameters.length, equals(12));
       expect(revertedSlot.parameters[0].currentValue, equals(10.0));
       expect(revertedSlot.parameters[3].currentValue, equals(25.0));
+    });
+  });
+
+  group('ZEM alt. index (A) reverse-lookup in EffectCatalogRegistry', () {
+    late ZemEffectDatabase zemDb;
+
+    setUpAll(() {
+      zemDb = ZemEffectDatabase.fromJsonString(
+        File('assets/data/zem_effects_zd2.json').readAsStringSync(),
+      );
+    });
+
+    tearDown(() {
+      EffectCatalogRegistry.clearZemEffectDatabase();
+      EffectCatalogRegistry.clearInstalledCrossModelEffects();
+      EffectCatalogRegistry.clearInstalledFlstGroupBytes();
+    });
+
+    test('resolves 0x01FE0011 (Comp v1.10 alt. index) on MS-60B+ to canonical MS-50G+ Comp with parameters and PTCF decode', () {
+      EffectCatalogRegistry.setZemEffectDatabase(zemDb);
+
+      final def = EffectCatalogRegistry.getDefinition(
+        DeviceFamily.zoomMs60bPlus,
+        '0x01FE0011',
+      );
+      expect(def.effectId, equals('0x01FE0011'));
+      expect(def.name, equals('Comp'));
+      expect(def.origin, equals(EffectOrigin.crossModel));
+      expect(def.sourceModelLabel, equals('MS-50G+'));
+      expect(def.parameters, isNotEmpty);
+      expect(def.parameters.first.name, equals('Sense'));
+
+      // Stock 0x01000010 on MS-60B+ remains unaffected as DYN Comp
+      final stockDynComp = EffectCatalogRegistry.getDefinition(
+        DeviceFamily.zoomMs60bPlus,
+        '0x01000010',
+      );
+      expect(stockDynComp.name, equals('DYN Comp'));
+      expect(stockDynComp.origin, equals(EffectOrigin.stock));
+
+      // Installed cross-model overlay recognizes 0x01FE0011 and routes it into Dynamics
+      EffectCatalogRegistry.setInstalledFlstGroupBytes(
+        DeviceFamily.zoomMs60bPlus,
+        const {'0x01FE0011': 0x01},
+      );
+      EffectCatalogRegistry.setInstalledCrossModelEffects(
+        DeviceFamily.zoomMs60bPlus,
+        const ['0x01FE0011'],
+      );
+      final installedCross =
+          EffectCatalogRegistry.getInstalledCrossModelEffectsForFamily(
+        DeviceFamily.zoomMs60bPlus,
+      );
+      expect(installedCross.length, equals(1));
+      expect(installedCross.single.effectId, equals('0x01FE0011'));
+      expect(installedCross.single.name, equals('Comp'));
+      expect(installedCross.single.category, equals('Dynamics'));
+
+      // PTCF round-trip decodes 0x01FE0011 slot with real name & parameters
+      const proto = ZoomMsPlusProtocol(defaultFamily: DeviceFamily.zoomMs60bPlus);
+      final patch = Patch(
+        id: 'alt_ptcf',
+        name: 'ALT COMP',
+        deviceFamily: DeviceFamily.zoomMs60bPlus,
+        slots: [
+          EffectSlot(
+            slotIndex: 0,
+            effectId: '0x01FE0011',
+            effectName: 'Placeholder',
+            isEnabled: true,
+            parameters: [
+              ParameterValue(
+                descriptor: def.parameters.first,
+                currentValue: 7,
+              ),
+            ],
+          ),
+        ],
+      );
+      final decoded = proto.decodePtcf(proto.encodePtcf(patch));
+      expect(decoded.slots.single.effectId, equals('0x01FE0011'));
+      expect(decoded.slots.single.effectName, equals('Comp'));
+      expect(decoded.slots.single.parameters.first.descriptor.name, equals('Sense'));
+      expect(decoded.slots.single.parameters.first.currentValue, equals(7));
+
+      // Never leaks Zoom ZEM alt. index into Line 6 Bass POD Pro
+      final line6Def = EffectCatalogRegistry.getDefinition(
+        DeviceFamily.line6BassPodPro,
+        '0x01FE0011',
+      );
+      expect(line6Def.origin, equals(EffectOrigin.unknown));
     });
   });
 }

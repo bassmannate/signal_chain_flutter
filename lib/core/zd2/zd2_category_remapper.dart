@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import '../../models/device_family.dart';
 import 'zd2_parser.dart';
 
+export 'zd2_header_patcher.dart';
+
 /// Immutable descriptor for a native hardware category group on a Zoom `0x6E` pedal.
 class ZoomDeviceCategory {
   /// Single-byte hardware group identifier used in `.ZD2` offset `0x5F` and
@@ -513,7 +515,7 @@ class Zd2CategoryRemapper {
       );
     }
 
-    final sectionsEndOffset = _findSectionsEndOffset(zd2Bytes);
+    final sectionsEndOffset = findSectionsEndOffset(zd2Bytes);
     final origValidation = Zd2Parser.validateChecksum(
       zd2Bytes,
       sectionsEndOffset: sectionsEndOffset,
@@ -889,7 +891,9 @@ class Zd2CategoryRemapper {
     }
   }
 
-  static int? _findSectionsEndOffset(Uint8List bytes) {
+  /// Finds the byte offset immediately following the final valid tagged section
+  /// in a `.ZD2` (`ZDLF`) binary, or `null` if the header is invalid/truncated.
+  static int? findSectionsEndOffset(Uint8List bytes) {
     if (bytes.length < Zd2Parser.minHeaderBytes) return null;
     final bd = ByteData.sublistView(bytes);
     final headerLength = bd.getUint32(0x04, Endian.little);

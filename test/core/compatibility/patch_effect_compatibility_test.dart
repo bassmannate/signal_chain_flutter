@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:signal_chain_flutter/core/compatibility/patch_effect_compatibility.dart';
+import 'package:signal_chain_flutter/core/zd2/zem_effect_database.dart';
 import 'package:signal_chain_flutter/models/device_family.dart';
 import 'package:signal_chain_flutter/models/effect_slot.dart';
 import 'package:signal_chain_flutter/models/parameter_descriptor.dart';
@@ -366,6 +369,80 @@ void main() {
       expect(stripped.slots[0].slotIndex, equals(0));
       expect(stripped.slots[1].slotIndex, equals(3));
       expect(stripped.rightOutputTapCode, equals(RightOutputTap.endOfChain));
+    });
+  });
+
+  group('PatchEffectCompatibility ZEM alt. index (A) support', () {
+    late ZemEffectDatabase zemDb;
+
+    setUpAll(() {
+      zemDb = ZemEffectDatabase.fromJsonString(
+        File('assets/data/zem_effects_zd2.json').readAsStringSync(),
+      );
+    });
+
+    tearDown(() {
+      EffectCatalogRegistry.clearZemEffectDatabase();
+    });
+
+    test('recognizes installed alt. index (0x01FE0011 Comp on MS-60B+) and resolves missing alt. index to canonical EffectDefinition', () {
+      EffectCatalogRegistry.setZemEffectDatabase(zemDb);
+
+      final patchWithAltComp = Patch(
+        id: 'alt_comp_patch',
+        name: 'Alt Comp',
+        deviceFamily: DeviceFamily.zoomMs60bPlus,
+        slots: [
+          makeSlot(0, '0x01000010', name: 'DYN Comp'),
+          makeSlot(1, '0x01fe0011', name: 'Comp'),
+        ],
+      );
+
+      // When 0x01FE0011 is installed on pedal -> zero missing effects
+      final installedReport = PatchEffectCompatibility.analyze(
+        patchWithAltComp,
+        DeviceFamily.zoomMs60bPlus,
+        const {'0x01000010', '0x01FE0011'},
+      );
+      expect(installedReport.isVerifiedByHardwareScan, isTrue);
+      expect(installedReport.hasMissingEffects, isFalse);
+
+      // Helper resolves original ID 0x01000010 to installed alt. index 0x01FE0011
+      expect(
+        PatchEffectCompatibility.findInstalledAltIndexFor(
+          '0x01000010',
+          const {'0x01FE0011'},
+        ),
+        equals('0x01FE0011'),
+      );
+
+      // When 0x01FE0011 is NOT installed -> missing slot resolves canonical Comp (MS-50G+)
+      final missingReport = PatchEffectCompatibility.analyze(
+        patchWithAltComp,
+        DeviceFamily.zoomMs60bPlus,
+        const {'0x01000010'},
+      );
+      expect(missingReport.isVerifiedByHardwareScan, isTrue);
+      expect(missingReport.hasMissingEffects, isTrue);
+      expect(missingReport.missingSlotIndices, equals({1}));
+      final missingAlt = missingReport.missingSlotAt(1)!;
+      expect(missingAlt.displayName, equals('Comp'));
+      expect(missingAlt.originLabel, equals('MS-50G+'));
+      expect(missingAlt.resolvedDefinition, isNotNull);
+      expect(missingAlt.resolvedDefinition!.effectId, equals('0x01FE0011'));
+      expect(missingAlt.resolvedDefinition!.parameters, isNotEmpty);
+
+      // Also works when passing zemDatabase directly without global attachment
+      EffectCatalogRegistry.clearZemEffectDatabase();
+      final directDbReport = PatchEffectCompatibility.analyze(
+        patchWithAltComp,
+        DeviceFamily.zoomMs60bPlus,
+        const {'0x01000010'},
+        zemDb,
+      );
+      expect(directDbReport.missingSlotAt(1)!.displayName, equals('Comp'));
+      expect(directDbReport.missingSlotAt(1)!.originLabel, equals('MS-50G+'));
+      expect(directDbReport.missingSlotAt(1)!.resolvedDefinition, isNotNull);
     });
   });
 }
