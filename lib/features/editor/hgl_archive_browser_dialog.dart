@@ -1,15 +1,24 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../../core/archive/hgl_archive_client.dart';
 import '../../core/archive/hgl_catalog.dart';
 import '../../core/storage/custom_effect_repository.dart';
+import '../../core/zd2/flst_seq_parser.dart';
+import '../../core/zd2/zd2_category_remapper.dart';
+import '../../core/zd2/zd2_parser.dart';
+import '../../core/zd2/zem_effect_database.dart';
 import '../../models/device_family.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
+import '../../protocols/zoom_file_transfer_service.dart';
+import '../../protocols/zoom_onboard_effect_manager.dart';
+import '../connection/device_connection_controller.dart';
 import '../theme/studio_theme.dart';
 import 'patch_editor_controller.dart';
+import 'zem_compatibility_ui.dart';
 
 /// Status filter options in [HglArchiveBrowserDialog].
 enum HglArchiveStatusFilter {
@@ -45,6 +54,7 @@ class HglArchiveBrowserDialog extends StatefulWidget {
   final DeviceFamily? connectedDeviceFamily;
   final HglArchiveTarget? initialTarget;
   final PatchEditorController? editorController;
+  final ZemEffectDatabase? zemDatabase;
   final VoidCallback? onEffectsDownloaded;
 
   const HglArchiveBrowserDialog({
@@ -54,6 +64,7 @@ class HglArchiveBrowserDialog extends StatefulWidget {
     this.connectedDeviceFamily,
     this.initialTarget,
     this.editorController,
+    this.zemDatabase,
     this.onEffectsDownloaded,
   });
 
@@ -81,6 +92,7 @@ class HglArchiveBrowserDialog extends StatefulWidget {
     DeviceFamily? connectedDeviceFamily,
     HglArchiveTarget? initialTarget,
     PatchEditorController? editorController,
+    ZemEffectDatabase? zemDatabase,
     VoidCallback? onEffectsDownloaded,
   }) async {
     final downloadedCount = await showDialog<int>(
@@ -91,6 +103,7 @@ class HglArchiveBrowserDialog extends StatefulWidget {
         connectedDeviceFamily: connectedDeviceFamily,
         initialTarget: initialTarget,
         editorController: editorController,
+        zemDatabase: zemDatabase,
         onEffectsDownloaded: onEffectsDownloaded,
       ),
     );
@@ -110,6 +123,9 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   HglArchiveStatusFilter _statusFilter = HglArchiveStatusFilter.all;
+  bool _hideIncompatible = false;
+
+  ZemEffectDatabase? _zemDatabase;
 
   bool _isLoadingCatalog = false;
   HglCatalog? _catalog;
@@ -121,7 +137,9 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
 
   final Set<String> _selectedStems = <String>{};
   bool _isDownloading = false;
+  bool _isInstallingToPedal = false;
   String? _activeDownloadingStem;
+  String? _activeInstallingStem;
   int _batchCurrentIndex = 0;
   int _batchTotalCount = 0;
   String? _batchCurrentLabel;
@@ -135,7 +153,38 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   String? _downloadSummaryMessage;
   List<_HglDownloadItemOutcome> _downloadOutcomes = const [];
 
-  bool get _isBusyAction => _isDownloading || _isFetchingMetadata;
+  bool get _isBusyAction =>
+      _isDownloading || _isFetchingMetadata || _isInstallingToPedal;
+
+  ZemEffectDatabase? get _activeZemDatabase =>
+      widget.zemDatabase ??
+      _zemDatabase ??
+      _client.zemDatabase ??
+      EffectCatalogRegistry.zemDatabase;
+
+  DeviceConnectionController? get _connection =>
+      widget.editorController?.connectionController;
+
+  bool get _canInstallDirectlyToPedal =>
+      _connection != null &&
+      _connection!.isConnected &&
+      _connection!.activeFamily.isZoom6E &&
+      !_connection!.isMidiTransferActive;
+
+  ZemPedalTarget? get _compatibilityTargetPedal {
+    final conn = _connection;
+    if (conn != null && conn.isConnected) {
+      final byConnected = ZemPedalTarget.fromDeviceFamily(conn.activeFamily);
+      if (byConnected != null) return byConnected;
+    }
+    if (widget.connectedDeviceFamily != null) {
+      final byParam = ZemPedalTarget.fromDeviceFamily(
+        widget.connectedDeviceFamily!,
+      );
+      if (byParam != null) return byParam;
+    }
+    return ZemPedalTarget.fromHglTarget(_selectedTarget);
+  }
 
   @override
   void initState() {
@@ -144,6 +193,10 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
       initialTarget: widget.initialTarget,
       connectedDeviceFamily: widget.connectedDeviceFamily,
     );
+    _zemDatabase =
+        widget.zemDatabase ??
+        widget.archiveClient?.zemDatabase ??
+        EffectCatalogRegistry.zemDatabase;
 
     if (widget.archiveClient != null) {
       _client = widget.archiveClient!;
@@ -159,17 +212,41 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
       if (effectiveRepo != null) {
         _client = HglArchiveClient(
           customEffectRepository: effectiveRepo,
+          zemDatabase: _zemDatabase,
           diagnosticsLog: widget.editorController?.diagnosticsLog,
         );
       } else {
         _client = HglArchiveClient.forPlatformStorage(
+          zemDatabase: _zemDatabase,
           diagnosticsLog: widget.editorController?.diagnosticsLog,
         );
       }
       _ownsClient = true;
     }
 
+    if (_activeZemDatabase == null) {
+      _loadZemDatabase();
+    }
+
     _loadCatalog();
+  }
+
+  Future<void> _loadZemDatabase() async {
+    try {
+      final loaded = await ZemEffectDatabase.loadFromAsset();
+      if (!mounted) return;
+      setState(() {
+        _zemDatabase ??= loaded;
+        if (_catalog != null) {
+          _catalog = HglArchiveClient.enrichCatalogWithZem(
+            _catalog!,
+            _activeZemDatabase,
+          );
+        }
+      });
+    } catch (_) {
+      // Gracefully degrade when asset bundle is unavailable in minimal test harnesses.
+    }
   }
 
   @override
@@ -231,13 +308,20 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
       baseUri: _client.baseUri,
       customEffectRepository: _effectiveRepository,
       metadataCache: _client.metadataCache,
+      zemDatabase: _activeZemDatabase,
     );
     try {
       final localMeta = await tempClient.resolveLocalMetadata(
         catalog.target,
         catalog.entries,
+        zemDatabase: _activeZemDatabase,
       );
-      if (localMeta.isEmpty) return catalog;
+      if (localMeta.isEmpty) {
+        return HglArchiveClient.enrichCatalogWithZem(
+          catalog,
+          _activeZemDatabase,
+        );
+      }
       final updated = [
         for (final entry in catalog.entries)
           HglArchiveClient.applyMetadataToEntry(
@@ -245,11 +329,14 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
             localMeta[entry.normalizedStem],
           ),
       ];
-      return HglCatalog(
-        target: catalog.target,
-        entries: updated,
-        sourceUri: catalog.sourceUri,
-        fetchedAt: catalog.fetchedAt,
+      return HglArchiveClient.enrichCatalogWithZem(
+        HglCatalog(
+          target: catalog.target,
+          entries: updated,
+          sourceUri: catalog.sourceUri,
+          fetchedAt: catalog.fetchedAt,
+        ),
+        _activeZemDatabase,
       );
     } finally {
       tempClient.close();
@@ -294,8 +381,14 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
     });
 
     try {
-      final fetched = await _client.fetchCatalog(target);
-      final enriched = await _enrichWithEffectiveRepository(fetched);
+      final fetched = await _client.fetchCatalog(
+        target,
+        zemDatabase: _activeZemDatabase,
+      );
+      final enriched = HglArchiveClient.enrichCatalogWithZem(
+        await _enrichWithEffectiveRepository(fetched),
+        _activeZemDatabase,
+      );
       await _refreshCacheStatus();
       if (!mounted || token != _catalogRequestToken) return;
       setState(() {
@@ -391,6 +484,22 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
   bool _isEntryCached(HglCatalogEntry entry) =>
       _cachedStems.contains(entry.normalizedStem);
 
+  ZemEffectVariant? _resolveZemVariant(HglCatalogEntry entry) =>
+      HglArchiveClient.resolveZemVariantForEntry(
+        _activeZemDatabase,
+        _selectedTarget,
+        entry,
+      );
+
+  bool _isEntryZemIncompatible(HglCatalogEntry entry) {
+    final variant = _resolveZemVariant(entry);
+    final pedal = _compatibilityTargetPedal;
+    if (variant == null || pedal == null) return false;
+    return variant.compatibilityFor(pedal) ==
+            ZemCompatibilityFlag.incompatible ||
+        variant.isUnavailableByPriorityFor(pedal);
+  }
+
   List<HglCatalogEntry> _filteredEntries() {
     final catalog = _catalog;
     if (catalog == null) return const [];
@@ -399,13 +508,22 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
     final result = <HglCatalogEntry>[];
 
     for (final entry in catalog.entries) {
+      if (_hideIncompatible && _isEntryZemIncompatible(entry)) {
+        continue;
+      }
+
       if (query.isNotEmpty) {
         final matchesStem = entry.stem.toLowerCase().contains(query);
         final matchesDisplayName =
             entry.displayName?.toLowerCase().contains(query) ?? false;
         final matchesDescription =
             entry.description?.toLowerCase().contains(query) ?? false;
-        if (!matchesStem && !matchesDisplayName && !matchesDescription) {
+        final matchesCategory =
+            entry.category?.toLowerCase().contains(query) ?? false;
+        if (!matchesStem &&
+            !matchesDisplayName &&
+            !matchesDescription &&
+            !matchesCategory) {
           continue;
         }
       }
@@ -628,6 +746,199 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
       _downloadSummaryMessage = summary;
       _downloadOutcomes = outcomes;
     });
+  }
+
+  Future<void> _installEntryToPedal(HglCatalogEntry entry) async {
+    final connection = _connection;
+    if (_isBusyAction ||
+        connection == null ||
+        !connection.isConnected ||
+        !connection.activeFamily.isZoom6E) {
+      return;
+    }
+
+    final normStem = entry.normalizedStem;
+    final target = _selectedTarget;
+    final cacheStatus = _cacheStatusByStem[normStem];
+
+    Uint8List? zd2Bytes;
+    Uint8List? zicBytes;
+    String zd2FileName = entry.zd2FileName.toUpperCase();
+
+    setState(() {
+      _isInstallingToPedal = true;
+      _activeInstallingStem = normStem;
+      _downloadSummaryMessage = null;
+      _downloadOutcomes = const [];
+    });
+
+    try {
+      if (cacheStatus != null && cacheStatus.hasZd2Binary) {
+        zd2Bytes = await _effectiveRepository.loadBinary(
+          cacheStatus.entry.effectId,
+          generationTag: cacheStatus.entry.generationTag,
+        );
+        zicBytes = await _effectiveRepository.loadZic(
+          cacheStatus.entry.effectId,
+          generationTag: cacheStatus.entry.generationTag,
+        );
+        final cachedSrc = cacheStatus.entry.sourceFilename?.trim();
+        if (cachedSrc != null && cachedSrc.isNotEmpty) {
+          zd2FileName = cachedSrc.toUpperCase();
+        }
+      }
+
+      if (zd2Bytes == null || zd2Bytes.isEmpty) {
+        final downloadResult = await _client.downloadEffect(
+          target: target,
+          entry: entry,
+        );
+        await _registerDownloadedEffect(downloadResult);
+        _totalDownloadedCount++;
+        widget.onEffectsDownloaded?.call();
+        await _refreshCacheStatus();
+        if (mounted) {
+          _updateCatalogEntryInMemory(downloadResult.catalogEntry);
+        }
+        zd2Bytes = downloadResult.zd2Bytes;
+        zicBytes = downloadResult.zicBytes;
+        zd2FileName = downloadResult.zd2FileName.toUpperCase();
+      }
+
+      final normalizedFilename = zd2FileName.trim().toUpperCase();
+      final parsed = Zd2Parser.parse(
+        zd2Bytes,
+        sourceFilename: normalizedFilename,
+      );
+
+      if (!mounted) return;
+      // Stop the background row spinner while awaiting user confirmation so the
+      // UI settles cleanly while the modal dialog is open.
+      setState(() {
+        _isInstallingToPedal = false;
+        _activeInstallingStem = null;
+      });
+
+      final confirmation = await showZd2InstallConfirmationDialog(
+        context: context,
+        normalizedFilename: normalizedFilename,
+        parsed: parsed,
+        zd2Bytes: zd2Bytes,
+        zicBytes: zicBytes,
+        activeFamily: connection.activeFamily,
+        installedFlstEntries: connection.installedFlstEntries,
+        flashStorageInfo: connection.flashStorageInfo,
+        zemDatabase: _activeZemDatabase,
+      );
+
+      if (confirmation == null || !mounted) {
+        return;
+      }
+
+      setState(() {
+        _isInstallingToPedal = true;
+        _activeInstallingStem = normStem;
+      });
+
+      final installResult = await connection.installEffectOnPedal(
+        filename: normalizedFilename,
+        zd2Bytes: zd2Bytes,
+        zicBytes: zicBytes,
+        allowOverwrite: confirmation.isExactOverwrite,
+        remapCategoryToDevice: confirmation.remapCategoryToDevice,
+        zemDatabase: _activeZemDatabase,
+        remapPlan: confirmation.plan,
+        allowIncompatibleOverride: confirmation.allowIncompatibleOverride,
+      );
+      widget.onEffectsDownloaded?.call();
+      await _refreshCacheStatus();
+
+      if (!mounted) return;
+      final iconSuffix = installResult.zicFilename != null
+          ? ' + ${installResult.zicFilename}'
+          : '';
+      final patchDetails = <String>[];
+      if (installResult.wasTargetMaskPatched &&
+          installResult.targetMask != null) {
+        final target0xC = FlstSeqParser.formatEffectId(
+          ZemEffectDatabase.byteSwap32(installResult.targetMask!),
+        );
+        patchDetails.add('0x0C → $target0xC');
+      }
+      if (installResult.wasCategoryRemapped &&
+          installResult.targetCategoryName != null &&
+          installResult.targetGroupByte != null) {
+        patchDetails.add(
+          '${installResult.targetCategoryName} '
+          '(${ZoomDeviceCategory.formatGroupByte(installResult.targetGroupByte!)})',
+        );
+      }
+      if (installResult.wasEffectIdPatched &&
+          installResult.targetEffectId != null) {
+        final targetHex = FlstSeqParser.formatEffectId(
+          installResult.targetEffectId!,
+        );
+        patchDetails.add(
+          installResult.collisionResolvedWithAltIndex
+              ? 'Alt ID $targetHex (collision avoided)'
+              : 'ID $targetHex',
+        );
+      }
+      final patchSuffix = patchDetails.isNotEmpty
+          ? ' [${patchDetails.join(', ')}]'
+          : '';
+      setState(() {
+        _isInstallingToPedal = false;
+        _activeInstallingStem = null;
+        _downloadSummaryMessage =
+            '${installResult.wasOverwrite ? 'Overwrote' : 'Installed'} '
+            '"${installResult.parsedEffect.name}" '
+            '(${installResult.filename}$iconSuffix) on pedal$patchSuffix.';
+        _downloadOutcomes = const [];
+      });
+    } on ZoomEffectSafetyException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isInstallingToPedal = false;
+        _activeInstallingStem = null;
+        _downloadSummaryMessage = null;
+        _downloadOutcomes = [
+          _HglDownloadItemOutcome(
+            stem: entry.stem,
+            success: false,
+            message: e.message,
+          ),
+        ];
+      });
+    } on ZoomFileTransferException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isInstallingToPedal = false;
+        _activeInstallingStem = null;
+        _downloadSummaryMessage = null;
+        _downloadOutcomes = [
+          _HglDownloadItemOutcome(
+            stem: entry.stem,
+            success: false,
+            message: e.message,
+          ),
+        ];
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isInstallingToPedal = false;
+        _activeInstallingStem = null;
+        _downloadSummaryMessage = null;
+        _downloadOutcomes = [
+          _HglDownloadItemOutcome(
+            stem: entry.stem,
+            success: false,
+            message: _formatErrorMessage(e),
+          ),
+        ];
+      });
+    }
   }
 
   static String _formatErrorTitle(Object error) {
@@ -955,6 +1266,18 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                 selected: _statusFilter == filter,
                 visualDensity: VisualDensity.compact,
                 onSelected: (_) => setState(() => _statusFilter = filter),
+              ),
+            if (_activeZemDatabase != null)
+              FilterChip(
+                key: const Key('hgl_filter_hide_incompatible'),
+                label: const Text(
+                  'Hide incompatible (n)',
+                  style: TextStyle(fontSize: 11),
+                ),
+                selected: _hideIncompatible,
+                visualDensity: VisualDensity.compact,
+                onSelected: (value) =>
+                    setState(() => _hideIncompatible = value),
               ),
           ],
         ),
@@ -1415,6 +1738,21 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
     final hasPairedZic = cacheStatus?.hasZicIcon ?? false;
     final isSelected = _selectedStems.contains(normStem);
     final isRowDownloading = _activeDownloadingStem == normStem;
+    final isRowInstalling = _activeInstallingStem == normStem;
+
+    final zemVariant = _resolveZemVariant(entry);
+    final compatTargetPedal = _compatibilityTargetPedal;
+    final zemCompat = (zemVariant != null && compatTargetPedal != null)
+        ? zemVariant.compatibilityFor(compatTargetPedal)
+        : ZemCompatibilityFlag.unknown;
+    final zemPriority = (zemVariant != null && compatTargetPedal != null)
+        ? zemVariant.priorityFor(compatTargetPedal)
+        : null;
+    final showZemCompatBadge =
+        zemVariant != null &&
+        compatTargetPedal != null &&
+        (zemCompat != ZemCompatibilityFlag.unknown ||
+            zemPriority == ZemEffectVariant.unavailablePriority);
 
     final accentColor = entry.category != null && entry.category!.isNotEmpty
         ? StudioTheme.getCategoryColor(entry.category!)
@@ -1478,7 +1816,12 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        entry.label,
+                        entry.hasDisplayName
+                            ? entry.label
+                            : (zemVariant != null &&
+                                      zemVariant.name.trim().isNotEmpty
+                                  ? zemVariant.name.trim()
+                                  : entry.label),
                         key: Key('hgl_entry_name_$normStem'),
                         style: const TextStyle(
                           fontSize: 13,
@@ -1542,6 +1885,15 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                           ),
                         ),
                       ),
+                      // Compact ZEM per-pedal compatibility badge (✔, c, pc, rc, prc, n)
+                      if (showZemCompatBadge)
+                        ZemCompatibilityBadge(
+                          key: Key('hgl_zem_compat_badge_$normStem'),
+                          flag: zemCompat,
+                          priority: zemPriority,
+                          targetPedal: compatTargetPedal,
+                          compact: true,
+                        ),
                       // Companion .ZIC icon pairing indicator when cached
                       if (isCached)
                         Tooltip(
@@ -1614,6 +1966,50 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
             ),
           ),
           const SizedBox(width: 6),
+          if (_canInstallDirectlyToPedal) ...[
+            Tooltip(
+              message: isCached
+                  ? 'Install cached .ZD2 directly to connected pedal'
+                  : 'Download & install directly to connected pedal',
+              child: OutlinedButton.icon(
+                key: Key('hgl_install_button_$normStem'),
+                icon: isRowInstalling
+                    ? SizedBox(
+                        key: Key('hgl_install_spinner_$normStem'),
+                        width: 12,
+                        height: 12,
+                        child: const CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: StudioTheme.colorCustom,
+                        ),
+                      )
+                    : const Icon(Icons.system_update_alt, size: 14),
+                label: Text(isRowInstalling ? 'Installing' : 'Install'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: StudioTheme.colorCustom,
+                  side: BorderSide(
+                    color: _isBusyAction
+                        ? StudioTheme.surfaceBorder
+                        : StudioTheme.colorCustom,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                onPressed: _isBusyAction
+                    ? null
+                    : () => _installEntryToPedal(entry),
+              ),
+            ),
+            const SizedBox(width: 5),
+          ],
           OutlinedButton.icon(
             key: Key('hgl_download_button_$normStem'),
             icon: isRowDownloading

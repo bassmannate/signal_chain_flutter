@@ -7,6 +7,7 @@ import '../core/storage/flst_backup_repository.dart';
 import '../core/zd2/flst_seq_parser.dart';
 import '../core/zd2/zd2_category_remapper.dart';
 import '../core/zd2/zd2_parser.dart';
+import '../core/zd2/zem_effect_database.dart';
 import '../models/device_family.dart';
 import 'zoom_file_transfer_service.dart';
 
@@ -20,6 +21,7 @@ enum ZoomEffectSafetyErrorCode {
   invalidFilename,
   invalidZd2,
   incompatibleGeneration,
+  incompatibleEffect,
   flstRoundTripFailed,
   missingGroup,
   alreadyInstalled,
@@ -103,6 +105,14 @@ class ZoomEffectInstallResult {
   final int? originalGroupByte;
   final int? targetGroupByte;
   final String? targetCategoryName;
+  final Zd2RemapPlan? remapPlan;
+  final bool wasTargetMaskPatched;
+  final bool wasEffectIdPatched;
+  final int? originalTargetMask;
+  final int? targetMask;
+  final int? originalEffectId;
+  final int? targetEffectId;
+  final bool collisionResolvedWithAltIndex;
   final FlstBackupEntry flstBackup;
   final Zd2BackupEntry? previousZd2Backup;
   final ZicBackupEntry? previousZicBackup;
@@ -118,6 +128,14 @@ class ZoomEffectInstallResult {
     this.originalGroupByte,
     this.targetGroupByte,
     this.targetCategoryName,
+    this.remapPlan,
+    this.wasTargetMaskPatched = false,
+    this.wasEffectIdPatched = false,
+    this.originalTargetMask,
+    this.targetMask,
+    this.originalEffectId,
+    this.targetEffectId,
+    this.collisionResolvedWithAltIndex = false,
     required this.flstBackup,
     this.previousZd2Backup,
     this.previousZicBackup,
@@ -218,12 +236,15 @@ class ZoomOnboardEffectManager {
   /// a `.ZD2` effect binary (and optional companion `.ZIC` icon) onto the
   /// connected Zoom pedal.
   ///
-  /// When [remapCategoryToDevice] is `true`, cross-model `.ZD2` effects whose
-  /// `groupName` maps to a different native hardware category group byte on
-  /// [activeFamily] are patched **in memory only** (updating byte `0x5F` and
-  /// recalculating header CRC32 at `0x08`, leaving the 32-bit Effect ID at
-  /// `0x60` and all DSP/parameter chunks untouched). The caller's [zd2Bytes]
-  /// buffer is never mutated.
+  /// When [zemDatabase] and/or [remapPlan] are supplied, evaluates ZEM
+  /// compatibility (`✔`/`c`/`pc`/`rc`/`prc`/`n` and priority `0..255`),
+  /// in-memory `0x0C` target-mask patching, `0x5F` `Types ZD2` group-byte
+  /// resolution, and `0x60` `O` vs `A` Effect ID selection (including automatic
+  /// `FLST_SEQ.ZT2` collision resolution). Variants marked incompatible (`n`)
+  /// or unavailable (priority `255`) are rejected before any MIDI traffic
+  /// unless [allowIncompatibleOverride] is explicitly `true`.
+  ///
+  /// The caller's [zd2Bytes] buffer is never mutated.
   Future<ZoomEffectInstallResult> installEffect({
     required String filename,
     required Uint8List zd2Bytes,
@@ -231,6 +252,9 @@ class ZoomOnboardEffectManager {
     Uint8List? zicBytes,
     bool allowOverwrite = false,
     bool remapCategoryToDevice = true,
+    ZemEffectDatabase? zemDatabase,
+    Zd2RemapPlan? remapPlan,
+    bool allowIncompatibleOverride = false,
     void Function(ZoomEffectOperationProgress)? onProgress,
     void Function(bool suppressed)? onSuppressLiveDispatch,
     bool Function()? isCancelled,
@@ -285,10 +309,18 @@ class ZoomOnboardEffectManager {
       );
     }
 
-    _validateStrictGenerationCompatibility(
-      parsed: originalParsed,
-      activeFamily: activeFamily,
-    );
+    final targetGen = activeFamily.generation;
+    if (targetGen != DeviceGeneration.zoomMsPlus &&
+        targetGen != DeviceGeneration.zoomFour) {
+      throw ZoomEffectSafetyException(
+        code: ZoomEffectSafetyErrorCode.unsupportedDevice,
+        message:
+            '${activeFamily.displayName} (${targetGen.displayName}) does not support Zoom .ZD2 effect installation.',
+      );
+    }
+
+    final bool useHeaderPatcher =
+        zemDatabase != null || remapPlan != null || allowIncompatibleOverride;
 
     Uint8List uploadZd2Bytes = zd2Bytes;
     ParsedZd2Effect parsed = originalParsed;
@@ -296,41 +328,91 @@ class ZoomOnboardEffectManager {
     int? originalGroupByte;
     int? targetGroupByte;
     String? targetCategoryName;
+    Zd2RemapPlan? appliedPlan;
+    bool wasTargetMaskPatched = false;
+    bool wasEffectIdPatched = false;
+    int? originalTargetMask;
+    int? patchedTargetMask;
+    int? originalEffectId;
+    int? patchedEffectId;
+    bool collisionResolvedWithAltIndex = false;
 
-    if (remapCategoryToDevice) {
-      try {
-        final remap = Zd2CategoryRemapper.remapCategoryForDevice(
-          zd2Bytes,
-          targetFamily: activeFamily,
-          sourceFilename: normalizedFilename,
-        );
-        if (remap.wasRemapped) {
-          uploadZd2Bytes = remap.bytes;
-          parsed = remap.parsedEffect;
-          wasCategoryRemapped = true;
-          originalGroupByte = remap.originalGroupByte;
-          targetGroupByte = remap.targetGroupByte;
-          targetCategoryName = remap.targetCategory?.hardwareName;
-          _logInfo(
-            'Category-remapped "$normalizedFilename" (${parsed.effectId}, ID unchanged) '
-            'group ${ZoomDeviceCategory.formatGroupByte(remap.originalGroupByte)} -> '
-            '${ZoomDeviceCategory.formatGroupByte(remap.targetGroupByte)} '
-            '(${targetCategoryName ?? parsed.groupName}) for ${activeFamily.displayName}.',
+    if (useHeaderPatcher) {
+      final preflightPlan = remapPlan ??
+          Zd2HeaderPatcher.planRemap(
+            parsed: originalParsed,
+            targetFamily: activeFamily,
+            zemDatabase: zemDatabase,
+            sourceFilename: normalizedFilename,
+            remapCategory: remapCategoryToDevice,
           );
-        }
-      } on Zd2ParseException catch (e) {
+
+      if (preflightPlan.isIncompatible && !allowIncompatibleOverride) {
+        final reason = preflightPlan.compatibility ==
+                ZemCompatibilityFlag.incompatible
+            ? 'marked incompatible ("n")'
+            : 'marked unavailable (priority ${preflightPlan.priority})';
         throw ZoomEffectSafetyException(
-          code: ZoomEffectSafetyErrorCode.invalidZd2,
-          message: e.message,
-          cause: e,
+          code: ZoomEffectSafetyErrorCode.incompatibleEffect,
+          message:
+              'Cannot install "$normalizedFilename" (${originalParsed.effectId}) on '
+              '${activeFamily.displayName}: this effect variant is $reason in the ZEM compatibility database. '
+              'Enable override only if you understand the risks.',
         );
       }
-    }
 
-    if (!parsed.checksumValid && parsed.checksumWarning != null) {
-      _logWarn(
-        'Install "$normalizedFilename" (${parsed.effectId}): ${parsed.checksumWarning}',
+      final bool targetMaskPatchAuthorized = allowIncompatibleOverride ||
+          (remapPlan != null && remapPlan.willPatchTargetMask) ||
+          (preflightPlan.zemVariant != null &&
+              preflightPlan.compatibility.requires0xCPatch);
+
+      if (originalParsed.generation != targetGen && !targetMaskPatchAuthorized) {
+        _validateStrictGenerationCompatibility(
+          parsed: originalParsed,
+          activeFamily: activeFamily,
+        );
+      }
+    } else {
+      _validateStrictGenerationCompatibility(
+        parsed: originalParsed,
+        activeFamily: activeFamily,
       );
+
+      if (remapCategoryToDevice) {
+        try {
+          final remap = Zd2CategoryRemapper.remapCategoryForDevice(
+            zd2Bytes,
+            targetFamily: activeFamily,
+            sourceFilename: normalizedFilename,
+          );
+          if (remap.wasRemapped) {
+            uploadZd2Bytes = remap.bytes;
+            parsed = remap.parsedEffect;
+            wasCategoryRemapped = true;
+            originalGroupByte = remap.originalGroupByte;
+            targetGroupByte = remap.targetGroupByte;
+            targetCategoryName = remap.targetCategory?.hardwareName;
+            _logInfo(
+              'Category-remapped "$normalizedFilename" (${parsed.effectId}, ID unchanged) '
+              'group ${ZoomDeviceCategory.formatGroupByte(remap.originalGroupByte)} -> '
+              '${ZoomDeviceCategory.formatGroupByte(remap.targetGroupByte)} '
+              '(${targetCategoryName ?? parsed.groupName}) for ${activeFamily.displayName}.',
+            );
+          }
+        } on Zd2ParseException catch (e) {
+          throw ZoomEffectSafetyException(
+            code: ZoomEffectSafetyErrorCode.invalidZd2,
+            message: e.message,
+            cause: e,
+          );
+        }
+      }
+
+      if (!parsed.checksumValid && parsed.checksumWarning != null) {
+        _logWarn(
+          'Install "$normalizedFilename" (${parsed.effectId}): ${parsed.checksumWarning}',
+        );
+      }
     }
 
     return fileTransferService.runWriteSession<ZoomEffectInstallResult>(
@@ -348,6 +430,103 @@ class ZoomOnboardEffectManager {
           errorCode: ZoomEffectSafetyErrorCode.flstRoundTripFailed,
           context: 'live $flstFilename',
         );
+
+        if (useHeaderPatcher) {
+          final Zd2RemapPlan effectivePlan;
+          if (remapPlan != null) {
+            effectivePlan = remapPlan.reconcileWithFlstEntries(
+              doc.allEntries,
+              sourceFilename: normalizedFilename,
+            );
+          } else {
+            effectivePlan = Zd2HeaderPatcher.planRemap(
+              parsed: originalParsed,
+              targetFamily: activeFamily,
+              zemDatabase: zemDatabase,
+              flstDocument: doc,
+              sourceFilename: normalizedFilename,
+              remapCategory: remapCategoryToDevice,
+            );
+          }
+
+          if (effectivePlan.isIncompatible && !allowIncompatibleOverride) {
+            final reason = effectivePlan.compatibility ==
+                    ZemCompatibilityFlag.incompatible
+                ? 'marked incompatible ("n")'
+                : 'marked unavailable (priority ${effectivePlan.priority})';
+            throw ZoomEffectSafetyException(
+              code: ZoomEffectSafetyErrorCode.incompatibleEffect,
+              message:
+                  'Cannot install "$normalizedFilename" (${originalParsed.effectId}) on '
+                  '${activeFamily.displayName}: this effect variant is $reason in the ZEM compatibility database.',
+            );
+          }
+
+          final Zd2PatchResult patchResult;
+          try {
+            patchResult = Zd2HeaderPatcher.applyPlan(
+              zd2Bytes,
+              effectivePlan,
+              sourceFilename: normalizedFilename,
+            );
+          } on Zd2ParseException catch (e) {
+            throw ZoomEffectSafetyException(
+              code: ZoomEffectSafetyErrorCode.invalidZd2,
+              message: e.message,
+              cause: e,
+            );
+          }
+
+          uploadZd2Bytes = patchResult.bytes;
+          parsed = patchResult.parsedEffect;
+          appliedPlan = effectivePlan;
+          collisionResolvedWithAltIndex =
+              effectivePlan.collisionResolvedWithAltIndex;
+
+          if (patchResult.patchedGroupByte) {
+            wasCategoryRemapped = true;
+            originalGroupByte = effectivePlan.originalGroupByte;
+            targetGroupByte = effectivePlan.targetGroupByte;
+            targetCategoryName = effectivePlan.targetCategory?.hardwareName;
+          }
+          if (patchResult.patchedTargetMask) {
+            wasTargetMaskPatched = true;
+            originalTargetMask = effectivePlan.originalTargetMaskLe;
+            patchedTargetMask = effectivePlan.targetMaskLe;
+          }
+          if (patchResult.patchedEffectId) {
+            wasEffectIdPatched = true;
+            originalEffectId = effectivePlan.originalEffectId;
+            patchedEffectId = effectivePlan.targetEffectId;
+          }
+
+          _validateStrictGenerationCompatibility(
+            parsed: parsed,
+            activeFamily: activeFamily,
+          );
+
+          if (patchResult.wasPatched) {
+            final changes = <String>[
+              if (patchResult.patchedTargetMask)
+                '0x0C ${Zd2ChecksumValidation.formatHex32(effectivePlan.originalIndex0xC)}->${Zd2ChecksumValidation.formatHex32(effectivePlan.targetIndex0xC)}',
+              if (patchResult.patchedGroupByte)
+                '0x5F ${ZoomDeviceCategory.formatGroupByte(effectivePlan.originalGroupByte)}->${ZoomDeviceCategory.formatGroupByte(effectivePlan.targetGroupByte)}',
+              if (patchResult.patchedEffectId)
+                '0x60 ${effectivePlan.formattedOriginalEffectId}->${effectivePlan.formattedTargetEffectId}'
+                    '${effectivePlan.collisionResolvedWithAltIndex ? ' (auto-resolved collision)' : ''}',
+            ];
+            _logInfo(
+              'Patched "$normalizedFilename" in memory for ${activeFamily.displayName}: '
+              '${changes.join(', ')}.',
+            );
+          }
+
+          if (!parsed.checksumValid && parsed.checksumWarning != null) {
+            _logWarn(
+              'Install "$normalizedFilename" (${parsed.effectId}): ${parsed.checksumWarning}',
+            );
+          }
+        }
 
         final hasGroup = doc.groupBlocks.any(
           (g) => g.groupByte == parsed.groupByte,
@@ -741,6 +920,14 @@ class ZoomOnboardEffectManager {
           originalGroupByte: originalGroupByte,
           targetGroupByte: targetGroupByte,
           targetCategoryName: targetCategoryName,
+          remapPlan: appliedPlan,
+          wasTargetMaskPatched: wasTargetMaskPatched,
+          wasEffectIdPatched: wasEffectIdPatched,
+          originalTargetMask: originalTargetMask,
+          targetMask: patchedTargetMask,
+          originalEffectId: originalEffectId,
+          targetEffectId: patchedEffectId,
+          collisionResolvedWithAltIndex: collisionResolvedWithAltIndex,
           flstBackup: flstBackup,
           previousZd2Backup: previousZd2Backup,
           previousZicBackup: previousZicBackup,

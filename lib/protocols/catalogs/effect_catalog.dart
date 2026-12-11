@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../core/zd2/zd2_category_remapper.dart';
+import '../../core/zd2/zem_effect_database.dart';
 import '../../models/device_family.dart';
 import '../../models/parameter_descriptor.dart';
 import '../../data/zoom_four_catalog.dart';
@@ -170,7 +171,32 @@ class EffectCatalogRegistry {
   static final List<RegisteredCustomEffect> _customEffects = [];
   static final Map<DeviceFamily, Set<String>> _installedCrossModelIds = {};
   static final Map<DeviceFamily, Map<String, int>> _installedFlstGroupBytes = {};
+  static ZemEffectDatabase? _zemDatabase;
   static bool _initialized = false;
+
+  /// Currently attached offline [ZemEffectDatabase] used for ZEM `alt. index`
+  /// (`A`) reverse-lookup and `Types ZD2` category resolution, or `null` if not
+  /// loaded yet.
+  static ZemEffectDatabase? get zemDatabase => _zemDatabase;
+
+  /// Attaches (or clears when `null`) the [ZemEffectDatabase] used to resolve
+  /// ZEM `alt. index` (`A`) remapped effect IDs back to canonical
+  /// [EffectDefinition]s.
+  static void setZemEffectDatabase(
+    ZemEffectDatabase? database, {
+    bool notify = true,
+  }) {
+    if (identical(_zemDatabase, database)) return;
+    _zemDatabase = database;
+    if (notify) {
+      _notifyCatalogChanged();
+    }
+  }
+
+  /// Clears any attached [ZemEffectDatabase].
+  static void clearZemEffectDatabase({bool notify = false}) {
+    setZemEffectDatabase(null, notify: notify);
+  }
 
   /// Monotonically increasing revision counter notified whenever custom effects
   /// are registered, updated, removed, or cleared.
@@ -595,6 +621,23 @@ class EffectCatalogRegistry {
           getRegisteredCustomGroupByte(family, effect.effectId);
     }
 
+    // Priority 2.5: ZEM Types ZD2 group byte (when ZEM database is attached)
+    if ((effectiveGroupByte == null || effectiveGroupByte <= 0) &&
+        _zemDatabase != null) {
+      final pedal = ZemPedalTarget.fromDeviceFamily(family);
+      if (pedal != null) {
+        final intId = _parseHexInt(effect.effectId);
+        if (intId != null) {
+          final variant = _zemDatabase!.byAltIndex[intId] ??
+              _zemDatabase!.byIndex[intId]?.first;
+          if (variant != null && variant.typeInDevice.isNotEmpty) {
+            effectiveGroupByte =
+                _zemDatabase!.resolveGroupByte(variant.typeInDevice, pedal);
+          }
+        }
+      }
+    }
+
     // Priority 3: Top byte of 32-bit Effect ID ((effectId >> 24) & 0xFF)
     if (effectiveGroupByte == null || effectiveGroupByte <= 0) {
       final topByte = (effect.intEffectId >> 24) & 0xFF;
@@ -660,9 +703,171 @@ class EffectCatalogRegistry {
     return _lookupInFamilyMap(_catalogs[family], effectId) != null;
   }
 
-  /// Looks up [effectId] in same-generation sibling catalogs (Tier 2),
-  /// returning a definition tagged with [EffectOrigin.crossModel] and the
-  /// originating sibling's concise model label, or `null` if not found.
+  static int? _parseHexInt(String raw) {
+    final clean = raw.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    final hexPart = clean.startsWith('0x') ? clean.substring(2) : clean;
+    if (hexPart.isEmpty || !RegExp(r'^[0-9a-f]+$').hasMatch(hexPart)) {
+      return null;
+    }
+    final parsed = int.tryParse(hexPart, radix: 16);
+    return parsed == null ? null : (parsed & 0xFFFFFFFF);
+  }
+
+  /// Looks up a [ZemEffectVariant] whose collision-free `alt. index` (`A`)
+  /// matches [effectId], using [zemDatabase] (or the registry's attached
+  /// [EffectCatalogRegistry.zemDatabase]).
+  static ZemEffectVariant? lookupZemVariantByAltIndex(
+    String effectId, {
+    ZemEffectDatabase? zemDatabase,
+  }) {
+    final db = zemDatabase ?? _zemDatabase;
+    if (db == null) return null;
+    final intId = _parseHexInt(effectId);
+    if (intId == null) return null;
+    return db.byAltIndex[intId];
+  }
+
+  /// Reverse-resolves a ZEM `alt. index` (`A`, e.g. `0x01FE0011` for `Comp` on
+  /// `MS-60B+`) back to its canonical [EffectDefinition] while keeping
+  /// [EffectDefinition.effectId] set to the queried `alt. index` so patch slots
+  /// and parameter editors address the remapped effect on the pedal seamlessly.
+  static EffectDefinition? resolveAltIndexDefinition(
+    DeviceFamily family,
+    String effectId, {
+    ZemEffectDatabase? zemDatabase,
+  }) {
+    ensureInitialized();
+    if (!family.isZoom6E) return null;
+
+    final db = zemDatabase ?? _zemDatabase;
+    if (db == null) return null;
+
+    final variant = lookupZemVariantByAltIndex(effectId, zemDatabase: db);
+    if (variant == null) return null;
+
+    final altHex = variant.formattedAltIndex;
+    final originalHex = variant.formattedIndex;
+    final variantNameLower = variant.name.trim().toLowerCase();
+
+    final primaryOrder =
+        family.isZoomMsPlus ? _msPlusSiblingOrder : _zoomFourSiblingOrder;
+    final secondaryOrder =
+        family.isZoomMsPlus ? _zoomFourSiblingOrder : _msPlusSiblingOrder;
+    final allZoomFamilies = <DeviceFamily>[...primaryOrder, ...secondaryOrder];
+
+    EffectDefinition adapt(
+      EffectDefinition base, {
+      required String? sourceModelLabel,
+    }) {
+      return base.copyWith(
+        effectId: altHex,
+        deviceFamily: family,
+        origin: EffectOrigin.crossModel,
+        sourceModelLabel: sourceModelLabel ?? base.sourceModelLabel,
+        sourceFilename: base.sourceFilename ?? variant.fileInDevice,
+        description: base.description ??
+            (variant.description.isNotEmpty ? variant.description : null),
+        version:
+            base.version ?? (variant.version.isNotEmpty ? variant.version : null),
+      );
+    }
+
+    // 1. Prefer a built-in catalog for a pedal where this exact variant is stock.
+    for (final candidate in allZoomFamilies) {
+      final pedal = ZemPedalTarget.fromDeviceFamily(candidate);
+      if (pedal == null) continue;
+      if (variant.compatibilityFor(pedal) != ZemCompatibilityFlag.stock) {
+        continue;
+      }
+      final found = _lookupInFamilyMap(_catalogs[candidate], originalHex);
+      if (found != null) {
+        return adapt(found, sourceModelLabel: conciseModelLabel(candidate));
+      }
+    }
+
+    // 2. Check registered local custom .ZD2 effects (by altIndex first, then original index).
+    final customByAlt = _lookupCustomEffect(family, altHex);
+    if (customByAlt != null) {
+      return customByAlt.copyWith(effectId: altHex, deviceFamily: family);
+    }
+    final customByOriginal = _lookupCustomEffect(family, originalHex);
+    if (customByOriginal != null) {
+      return customByOriginal.copyWith(effectId: altHex, deviceFamily: family);
+    }
+
+    // 3. Fallback across built-in Zoom catalogs (preferring exact variant name match
+    //    so e.g. MS-50G+ "Comp" wins over MS-60B+ "DYN Comp" for 0x01000010).
+    EffectDefinition? firstSiblingFallback;
+    String? firstSiblingLabel;
+    for (final candidate in allZoomFamilies) {
+      final found = _lookupInFamilyMap(_catalogs[candidate], originalHex);
+      if (found == null) continue;
+      final label = conciseModelLabel(candidate);
+      if (variantNameLower.isNotEmpty &&
+          found.name.trim().toLowerCase() == variantNameLower) {
+        return adapt(found, sourceModelLabel: label);
+      }
+      if (candidate != family && firstSiblingFallback == null) {
+        firstSiblingFallback = found;
+        firstSiblingLabel = label;
+      }
+    }
+    if (firstSiblingFallback != null) {
+      return adapt(firstSiblingFallback, sourceModelLabel: firstSiblingLabel);
+    }
+
+    // 4. Fallback to ZoomZdl7MasterCatalog.
+    final zdl7 = ZoomZdl7MasterCatalog.lookup(
+      _canonicalHexLower(originalHex) ?? originalHex.toLowerCase(),
+      family,
+    );
+    if (zdl7 != null) {
+      return adapt(zdl7, sourceModelLabel: zdl7.sourceModelLabel);
+    }
+
+    // 5. Synthesize metadata-backed definition directly from the ZEM variant.
+    String resolvedCategory = variant.type.isNotEmpty ? variant.type : 'Custom';
+    final targetPedal = ZemPedalTarget.fromDeviceFamily(family);
+    if (targetPedal != null && variant.typeInDevice.isNotEmpty) {
+      final groupByte = db.resolveGroupByte(variant.typeInDevice, targetPedal);
+      if (groupByte != null) {
+        final paletteCat = Zd2CategoryRemapper.paletteCategoryForGroupByte(
+          family,
+          groupByte,
+        );
+        if (paletteCat != null && paletteCat.isNotEmpty) {
+          resolvedCategory = paletteCat;
+        }
+      }
+    }
+
+    String? stockSourceLabel;
+    for (final entry in variant.compatibilityByPedal.entries) {
+      if (entry.value == ZemCompatibilityFlag.stock) {
+        stockSourceLabel = entry.key.displayName;
+        break;
+      }
+    }
+
+    return EffectDefinition(
+      effectId: altHex,
+      name: variant.name.isNotEmpty ? variant.name : 'Effect ($altHex)',
+      category: resolvedCategory,
+      deviceFamily: family,
+      parameters: const [],
+      origin: EffectOrigin.crossModel,
+      sourceModelLabel: stockSourceLabel ?? 'ZEM',
+      sourceFilename: variant.fileInDevice,
+      description: variant.description.isNotEmpty ? variant.description : null,
+      version: variant.version.isNotEmpty ? variant.version : null,
+    );
+  }
+
+  /// Looks up [effectId] in same-generation sibling catalogs (Tier 2) — or via
+  /// [ZemEffectDatabase.byAltIndex] reverse-lookup when [effectId] is a ZEM
+  /// collision-free `alt. index` (`A`) — returning a definition tagged with
+  /// [EffectOrigin.crossModel] and the originating model label, or `null`.
   static EffectDefinition? lookupCrossModelSibling(
     DeviceFamily family,
     String effectId,
@@ -693,7 +898,7 @@ class EffectCatalogRegistry {
         }
       }
     }
-    return null;
+    return resolveAltIndexDefinition(family, effectId);
   }
 
   /// Sets the runtime overlay of cross-model effect IDs confirmed installed on
@@ -918,6 +1123,7 @@ class EffectCatalogRegistry {
     _customEffects.clear();
     _installedCrossModelIds.clear();
     _installedFlstGroupBytes.clear();
+    _zemDatabase = null;
     _initialized = false;
     _notifyCatalogChanged();
   }

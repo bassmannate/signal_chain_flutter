@@ -65,6 +65,7 @@ AppDir/
 *.tar.gz
 *.tar.xz
 tool/appimagetool
+tool/input/
 
 # Android specific build artifacts
 android/.gradle/

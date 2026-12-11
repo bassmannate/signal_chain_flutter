@@ -27,6 +27,7 @@ import 'core/storage/flst_backup_repository.dart';
 import 'core/storage/in_memory_patch_library_repository.dart';
 import 'core/storage/patch_library_repository.dart';
 import 'core/storage/setlist_repository.dart';
+import 'core/zd2/zem_effect_database.dart';
 import 'features/connection/connection_bar_widget.dart';
 import 'features/connection/device_connection_controller.dart';
 import 'features/editor/effect_bank_palette_widget.dart';
@@ -125,6 +126,13 @@ class _SignalChainAppState extends State<SignalChainApp> {
   void initState() {
     super.initState();
     EffectCatalogRegistry.ensureInitialized();
+    if (!_isRunningInWidgetTest && EffectCatalogRegistry.zemDatabase == null) {
+      ZemEffectDatabase.loadFromAsset().then((db) {
+        if (EffectCatalogRegistry.zemDatabase == null) {
+          EffectCatalogRegistry.setZemEffectDatabase(db);
+        }
+      }).catchError((_) {});
+    }
 
     final zoomSample = _createSampleZoomPatch();
     final line6Sample = _createSampleLine6Patch();

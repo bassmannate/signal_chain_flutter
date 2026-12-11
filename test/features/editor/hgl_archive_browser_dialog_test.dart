@@ -12,7 +12,9 @@ import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
 import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
 import 'package:signal_chain_flutter/core/storage/file_system_custom_effect_repository.dart';
+import 'package:signal_chain_flutter/core/storage/flst_backup_repository.dart';
 import 'package:signal_chain_flutter/core/zd2/zd2_parser.dart';
+import 'package:signal_chain_flutter/core/zd2/zem_effect_database.dart';
 import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
 import 'package:signal_chain_flutter/features/editor/custom_effects_dialog.dart';
 import 'package:signal_chain_flutter/features/editor/hgl_archive_browser_dialog.dart';
@@ -21,6 +23,11 @@ import 'package:signal_chain_flutter/features/theme/studio_theme.dart';
 import 'package:signal_chain_flutter/models/device_family.dart';
 import 'package:signal_chain_flutter/models/patch.dart';
 import 'package:signal_chain_flutter/protocols/catalogs/effect_catalog.dart';
+import 'package:signal_chain_flutter/protocols/zoom_file_transfer_service.dart';
+import 'package:signal_chain_flutter/protocols/zoom_onboard_effect_manager.dart';
+
+import '../../core/zd2/flst_seq_parser_test.dart';
+import '../../helpers/mock_zoom_flash_device.dart';
 
 Uint8List _buildSyntheticZd2({
   int targetMask = 0x00000080,
@@ -1546,6 +1553,476 @@ void main() {
         expect(
           find.textContaining('→ "V SHAPE BOOST"'),
           findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('HglArchiveBrowserDialog — Offline ZEM Enrichment, Badges & Direct Install (Phase 3B)', () {
+    late ZemEffectDatabase zemDb;
+
+    setUpAll(() {
+      final jsonFile = File('assets/data/zem_effects_zd2.json');
+      expect(jsonFile.existsSync(), isTrue);
+      zemDb = ZemEffectDatabase.fromJsonString(jsonFile.readAsStringSync());
+    });
+
+    testWidgets(
+      'renders offline ZEM compatibility badges (✔, rc, n) and enriched metadata with zero extra HTTP calls, preserves cached TXE1 descriptions, and filters n rows when toggle is active',
+      (tester) async {
+        final repo = InMemoryCustomEffectRepository();
+        final metadataCache = HglMetadataCache.inMemory(
+          initialEntries: {
+            'HGL_for_MS60B_Plus/BITCRUSH': const HglEffectMetadata(
+              description: 'Cached TXE1 BitCrush description preserved.',
+            ),
+          },
+        );
+
+        final transport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  json.encode({
+                    'modelId': '0x27',
+                    'modelName': 'MS-60B+',
+                    'list': [
+                      {
+                        'effectId': '0x01000030',
+                        'fileName': 'OPTCOMP.ZIP',
+                        'version': '1.10',
+                      },
+                      {
+                        'effectId': '0x01A01000',
+                        'fileName': 'ADVNR.ZIP',
+                        'version': '1.00',
+                      },
+                      {
+                        'effectId': '0x07000060',
+                        'fileName': 'BITCRUSH.ZIP',
+                        'version': '1.00',
+                      },
+                      {
+                        'effectId': '0x01090080',
+                        'fileName': 'OPTCMP88.ZIP',
+                        'version': '1.00',
+                      },
+                    ],
+                  }),
+                ),
+              ),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: transport,
+          customEffectRepository: repo,
+          metadataCache: metadataCache,
+          zemDatabase: zemDb,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 900,
+                height: 760,
+                child: HglArchiveBrowserDialog(
+                  archiveClient: client,
+                  repository: repo,
+                  initialTarget: HglArchiveTarget.ms60bPlus,
+                  zemDatabase: zemDb,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Strictly 1 HTTP call (catalog index only — zero .ZIP downloads)
+        expect(transport.requestedUris.length, equals(1));
+        expect(
+          transport.requestedUris.single.path,
+          endsWith('/HGL_for_MS60B_Plus/HGL_AllZDL.lst'),
+        );
+
+        // Offline ZEM canonical names, Types ZD2 categories, and descriptions
+        // (OPTCOMP resolves built-in MS-60B+ title + ZEM Dynamics category & description;
+        //  ADVNR resolves canonical ZEM name 'Adv.NR' + Dynamics category & description offline)
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_entry_row_OPTCOMP')),
+            matching: find.textContaining('Dynamics'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('hgl_entry_description_OPTCOMP')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_entry_row_ADVNR')),
+            matching: find.text('Adv.NR'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_entry_row_ADVNR')),
+            matching: find.textContaining('Dynamics'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('hgl_entry_description_ADVNR')),
+          findsOneWidget,
+        );
+
+        final listScrollable = find.descendant(
+          of: find.byKey(const Key('hgl_catalog_list')),
+          matching: find.byType(Scrollable),
+        );
+
+        // BITCRUSH enriched with ZEM name & SFX category while preserving cached TXE1 description
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('hgl_entry_row_BITCRUSH')),
+          80,
+          scrollable: listScrollable,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_entry_row_BITCRUSH')),
+            matching: find.text('BitCrush'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_entry_row_BITCRUSH')),
+            matching: find.textContaining('SFX'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const Key('hgl_entry_description_BITCRUSH')),
+              )
+              .data,
+          equals('Cached TXE1 BitCrush description preserved.'),
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_zem_compat_badge_BITCRUSH')),
+            matching: find.text('rc'),
+          ),
+          findsOneWidget,
+        );
+
+        // OPTCMP88 resolves canonical ZEM name 'OptComp' offline alongside 'n' badge
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('hgl_entry_row_OPTCMP88')),
+          80,
+          scrollable: listScrollable,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_entry_row_OPTCMP88')),
+            matching: find.text('OptComp'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_zem_compat_badge_OPTCMP88')),
+            matching: find.text('n'),
+          ),
+          findsOneWidget,
+        );
+
+        // Scroll back to top to verify OPTCOMP ✔ badge
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('hgl_entry_row_OPTCOMP')),
+          -80,
+          scrollable: listScrollable,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('hgl_zem_compat_badge_OPTCOMP')),
+            matching: find.text('✔'),
+          ),
+          findsOneWidget,
+        );
+
+        // "Hide incompatible (n)" toggle is OFF by default so OPTCMP88 is present
+        final hideIncompatChip = find.byKey(
+          const Key('hgl_filter_hide_incompatible'),
+        );
+        expect(hideIncompatChip, findsOneWidget);
+        expect(tester.widget<FilterChip>(hideIncompatChip).selected, isFalse);
+
+        // Toggle ON -> filters out n row (OPTCMP88) while keeping ✔ and rc rows
+        await tester.tap(hideIncompatChip);
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilterChip>(hideIncompatChip).selected, isTrue);
+        expect(find.text('3/4 • 0 cached'), findsOneWidget);
+        expect(find.byKey(const Key('hgl_entry_row_OPTCMP88')), findsNothing);
+        expect(find.byKey(const Key('hgl_entry_row_OPTCOMP')), findsOneWidget);
+
+        // Toggle OFF -> OPTCMP88 returns
+        await tester.tap(hideIncompatChip);
+        await tester.pumpAndSettle();
+        expect(find.text('4/4 • 0 cached'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('hgl_entry_row_OPTCMP88')),
+          80,
+          scrollable: listScrollable,
+        );
+        expect(find.byKey(const Key('hgl_entry_row_OPTCMP88')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'direct pedal installation from HglArchiveBrowserDialog enforces ZEM n guardrail and applies Zd2RemapPlan (0x0C, 0x5F, 0x60)',
+      (tester) async {
+        final repo = InMemoryCustomEffectRepository();
+        final backupRepo = InMemoryFlstBackupRepository();
+        final midiTransport = MockMidiTransport();
+        const ms60bPort = MidiPortDescriptor(
+          id: 'zoom_ms60bp_hgl',
+          name: 'ZOOM MS-60B+',
+          manufacturer: 'Zoom Corporation',
+          isInput: true,
+          isOutput: true,
+        );
+        midiTransport.addPort(ms60bPort);
+
+        final baseFlst = buildSyntheticFlstSeq(
+          deviceName: 'MS-60B+',
+          groups: const [
+            (
+              groupByte: 0x01,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BLANK.ZD2',
+                  version: '1.00',
+                  effectId: 0x00000000,
+                  installed: true,
+                ),
+              ],
+            ),
+            (
+              groupByte: 0x09,
+              includeCloseMarker: true,
+              entries: [
+                (
+                  filename: 'BPM.ZD2',
+                  version: '1.00',
+                  effectId: 0x09000FF0,
+                  installed: true,
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final flashDevice = MockZoomFlashDevice(
+          transport: midiTransport,
+          initialFiles: {'FLST_SEQ.ZT2': baseFlst},
+        );
+        final transferService = ZoomFileTransferService(
+          transport: midiTransport,
+          packetTimeout: const Duration(milliseconds: 500),
+          pcModeAckTimeout: const Duration(milliseconds: 50),
+          closeAckTimeout: const Duration(milliseconds: 50),
+        );
+        final manager = ZoomOnboardEffectManager(
+          fileTransferService: transferService,
+          backupRepository: backupRepo,
+        );
+
+        final connection = DeviceConnectionController(
+          transport: midiTransport,
+          defaultFamily: DeviceFamily.zoomMs60bPlus,
+          enableHotPlugPolling: false,
+          customEffectRepository: repo,
+          flstBackupRepository: backupRepo,
+          onboardEffectManager: manager,
+          isTest: true,
+        );
+
+        final editor = PatchEditorController(
+          transport: midiTransport,
+          connectionController: connection,
+          initialPatch: const Patch(
+            id: 'hgl_direct_install_patch',
+            name: 'Init',
+            deviceFamily: DeviceFamily.zoomMs60bPlus,
+            slots: [],
+          ),
+        );
+        editor.setCustomEffectRepository(repo);
+
+        addTearDown(() async {
+          editor.dispose();
+          connection.dispose();
+          await midiTransport.dispose();
+        });
+
+        await connection.connect(
+          ms60bPort,
+          explicitFamily: DeviceFamily.zoomMs60bPlus,
+          fetchCurrentPatch: false,
+          autoSyncBank: false,
+          autoDiscoverEffects: true,
+        );
+
+        final bitcrushZd2 = _buildSyntheticZd2(
+          targetMask: 0x00000007, // 0x07000000 BE
+          version: '1.00',
+          groupByte: 0x07,
+          effectId: 0x07000060,
+          name: 'BitCrush',
+          groupName: 'SFX',
+        );
+        final opt88Zd2 = _buildSyntheticZd2(
+          targetMask: 0x00000008, // 0x08000000 BE
+          version: '1.00',
+          groupByte: 0x01,
+          effectId: 0x01090080,
+          name: 'OptComp',
+          groupName: 'DYNAMICS',
+        );
+
+        final httpTransport = _MockHglHttpTransport((uri) {
+          if (uri.path.endsWith('/HGL_AllZDL.lst')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  json.encode({
+                    'modelId': '0x27',
+                    'modelName': 'MS-60B+',
+                    'list': [
+                      {
+                        'effectId': '0x07000060',
+                        'fileName': 'BITCRUSH.ZIP',
+                        'version': '1.00',
+                      },
+                      {
+                        'effectId': '0x01090080',
+                        'fileName': 'OPTCMP88.ZIP',
+                        'version': '1.00',
+                      },
+                    ],
+                  }),
+                ),
+              ),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/BITCRUSH.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'BITCRUSH.ZD2': bitcrushZd2}),
+            );
+          }
+          if (uri.path.endsWith('/ZDLF/OPTCMP88.ZIP')) {
+            return HglHttpResponse(
+              statusCode: 200,
+              bodyBytes: SimpleZipReader.buildZip({'OPTCMP88.ZD2': opt88Zd2}),
+            );
+          }
+          return HglHttpResponse(statusCode: 404, bodyBytes: Uint8List(0));
+        });
+
+        final client = HglArchiveClient(
+          baseUri: testBaseUri,
+          transport: httpTransport,
+          customEffectRepository: repo,
+          zemDatabase: zemDb,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 960,
+                height: 820,
+                child: HglArchiveBrowserDialog(
+                  archiveClient: client,
+                  repository: repo,
+                  connectedDeviceFamily: DeviceFamily.zoomMs60bPlus,
+                  editorController: editor,
+                  zemDatabase: zemDb,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Direct install of OPTCMP88 (n / priority 255) blocks until checkbox checked
+        await tester.tap(find.byKey(const Key('hgl_install_button_OPTCMP88')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('install_confirm_dialog')), findsOneWidget);
+        expect(
+          find.byKey(const Key('install_zem_incompatible_banner')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<ElevatedButton>(
+                find.byKey(const Key('confirm_install_to_pedal_button')),
+              )
+              .onPressed,
+          isNull,
+        );
+        await tester.tap(
+          find.byKey(const Key('cancel_install_to_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        // 2. Direct install of BITCRUSH (rc) previews 0x0C + 0x5F + 0x60 A and uploads patched bytes
+        await tester.tap(find.byKey(const Key('hgl_install_button_BITCRUSH')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_zem_compatibility_badge')),
+            matching: find.text('0xC Header Patch (rc)'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('install_patch_0xc_preview')),
+            matching: find.textContaining('0x07000000 → 0x90000000'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('confirm_install_to_pedal_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final uploaded = flashDevice.readFile('BITCRUSH.ZD2');
+        expect(uploaded, isNotNull);
+        expect(uploaded!.sublist(0x0C, 0x10), equals([0x90, 0x00, 0x00, 0x00]));
+        expect(uploaded[0x5F], equals(0x09));
+        expect(
+          ByteData.sublistView(uploaded).getUint32(0x60, Endian.little),
+          equals(0x07FE00F0),
         );
       },
     );

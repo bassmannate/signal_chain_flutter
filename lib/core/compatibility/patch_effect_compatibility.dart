@@ -5,6 +5,7 @@ import '../../models/effect_slot.dart';
 import '../../models/patch.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
 import '../../protocols/catalogs/line6_bass_pod_pro_catalog.dart';
+import '../zd2/zem_effect_database.dart';
 
 /// Describes an effect slot within a [Patch] that is not available on the
 /// target hardware model / scanned pedal inventory.
@@ -145,10 +146,18 @@ abstract final class PatchEffectCompatibility {
 
   /// Analyzes [patch] against [targetFamily] and optional [installedEffectIds]
   /// (from `DeviceConnectionController.installedEffectIds`).
+  ///
+  /// When [zemDatabase] is provided (or attached on
+  /// [EffectCatalogRegistry.zemDatabase]), remapped ZEM `alt. index` (`A`)
+  /// effect IDs are reverse-resolved back to their canonical
+  /// [EffectDefinition]s so installed remapped effects pass verification and
+  /// uninstalled remapped effects report full names, parameters, and origin
+  /// labels.
   static PatchEffectCompatibilityReport analyze(
     Patch patch,
     DeviceFamily targetFamily, [
     Set<String>? installedEffectIds,
+    ZemEffectDatabase? zemDatabase,
   ]) {
     if (targetFamily == DeviceFamily.unknown) {
       return PatchEffectCompatibilityReport.empty;
@@ -165,7 +174,14 @@ abstract final class PatchEffectCompatibility {
           if (isBypassOrEmptyEffectId(slot.effectId)) continue;
           final normId = normalizeEffectId(slot.effectId);
           if (!normalizedInstalled.contains(normId)) {
-            missing.add(_buildMissingSlot(i, slot, targetFamily));
+            missing.add(
+              _buildMissingSlot(
+                i,
+                slot,
+                targetFamily,
+                zemDatabase: zemDatabase,
+              ),
+            );
           }
         }
         return PatchEffectCompatibilityReport(
@@ -178,7 +194,14 @@ abstract final class PatchEffectCompatibility {
         final slot = patch.slots[i];
         if (isBypassOrEmptyEffectId(slot.effectId)) continue;
         if (!EffectCatalogRegistry.isStockEffect(targetFamily, slot.effectId)) {
-          missing.add(_buildMissingSlot(i, slot, targetFamily));
+          missing.add(
+            _buildMissingSlot(
+              i,
+              slot,
+              targetFamily,
+              zemDatabase: zemDatabase,
+            ),
+          );
         }
       }
       return PatchEffectCompatibilityReport(
@@ -194,7 +217,14 @@ abstract final class PatchEffectCompatibility {
         if (isBypassOrEmptyEffectId(slot.effectId)) continue;
         final key = slot.effectId.trim().toLowerCase();
         if (!_line6BuiltInIds.contains(key)) {
-          missing.add(_buildMissingSlot(i, slot, targetFamily));
+          missing.add(
+            _buildMissingSlot(
+              i,
+              slot,
+              targetFamily,
+              zemDatabase: zemDatabase,
+            ),
+          );
         }
       }
       return PatchEffectCompatibilityReport(
@@ -206,12 +236,60 @@ abstract final class PatchEffectCompatibility {
     return PatchEffectCompatibilityReport.empty;
   }
 
+  /// Checks whether any installed ID in [installedEffectIds] is a ZEM
+  /// `alt. index` (`A`) corresponding to [effectId] (either directly or via its
+  /// canonical ZEM original `index`), returning the normalized installed
+  /// `alt. index` hex string (e.g., `'0x01FE0011'`) if found.
+  static String? findInstalledAltIndexFor(
+    String effectId,
+    Set<String> installedEffectIds, {
+    ZemEffectDatabase? zemDatabase,
+  }) {
+    final db = zemDatabase ?? EffectCatalogRegistry.zemDatabase;
+    if (db == null || installedEffectIds.isEmpty) return null;
+
+    final normTarget = normalizeEffectId(effectId);
+    final hexPart = normTarget.startsWith('0x') || normTarget.startsWith('0X')
+        ? normTarget.substring(2)
+        : normTarget;
+    final intTarget = int.tryParse(hexPart, radix: 16);
+    if (intTarget == null) return null;
+
+    for (final rawInstalled in installedEffectIds) {
+      final normInstalled = normalizeEffectId(rawInstalled);
+      final instHex =
+          normInstalled.startsWith('0x') || normInstalled.startsWith('0X')
+              ? normInstalled.substring(2)
+              : normInstalled;
+      final intInstalled = int.tryParse(instHex, radix: 16);
+      if (intInstalled == null) continue;
+      final variant = db.byAltIndex[intInstalled & 0xFFFFFFFF];
+      if (variant == null) continue;
+      if ((variant.altIndex & 0xFFFFFFFF) == (intTarget & 0xFFFFFFFF) ||
+          (variant.index & 0xFFFFFFFF) == (intTarget & 0xFFFFFFFF)) {
+        return variant.formattedAltIndex;
+      }
+    }
+    return null;
+  }
+
   static MissingEffectSlot _buildMissingSlot(
     int slotIndex,
     EffectSlot slot,
-    DeviceFamily targetFamily,
-  ) {
-    final def = EffectCatalogRegistry.getDefinition(targetFamily, slot.effectId);
+    DeviceFamily targetFamily, {
+    ZemEffectDatabase? zemDatabase,
+  }) {
+    var def = EffectCatalogRegistry.getDefinition(targetFamily, slot.effectId);
+    if (def.origin == EffectOrigin.unknown && zemDatabase != null) {
+      final altDef = EffectCatalogRegistry.resolveAltIndexDefinition(
+        targetFamily,
+        slot.effectId,
+        zemDatabase: zemDatabase,
+      );
+      if (altDef != null) {
+        def = altDef;
+      }
+    }
     final isKnown = def.origin != EffectOrigin.unknown;
     final normalizedId = normalizeEffectId(slot.effectId);
 

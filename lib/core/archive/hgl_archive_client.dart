@@ -12,6 +12,7 @@ import '../storage/app_storage_paths.dart';
 import '../storage/custom_effect_repository.dart';
 import '../storage/file_system_custom_effect_repository.dart';
 import '../zd2/zd2_parser.dart';
+import '../zd2/zem_effect_database.dart';
 import 'hgl_catalog.dart';
 import 'hgl_metadata_cache.dart';
 
@@ -301,6 +302,7 @@ class HglArchiveClient {
   final bool _ownsTransport;
   final CustomEffectRepository customEffectRepository;
   final HglMetadataCache metadataCache;
+  final ZemEffectDatabase? zemDatabase;
   final Duration connectionTimeout;
   final Duration requestTimeout;
   final AppDiagnosticsLog? diagnosticsLog;
@@ -311,6 +313,7 @@ class HglArchiveClient {
     HglHttpTransport? transport,
     required this.customEffectRepository,
     HglMetadataCache? metadataCache,
+    this.zemDatabase,
     this.connectionTimeout = DartIoHglHttpTransport.defaultConnectionTimeout,
     this.requestTimeout = DartIoHglHttpTransport.defaultRequestTimeout,
     this.diagnosticsLog,
@@ -353,6 +356,7 @@ class HglArchiveClient {
     required Directory customEffectsDirectory,
     File? metadataCacheFile,
     HglMetadataCache? metadataCache,
+    ZemEffectDatabase? zemDatabase,
     Uri? baseUri,
     HglHttpTransport? transport,
     Duration connectionTimeout =
@@ -372,6 +376,7 @@ class HglArchiveClient {
           (metadataCacheFile != null
               ? HglMetadataCache(file: metadataCacheFile)
               : null),
+      zemDatabase: zemDatabase,
       connectionTimeout: connectionTimeout,
       requestTimeout: requestTimeout,
       diagnosticsLog: diagnosticsLog,
@@ -388,6 +393,7 @@ class HglArchiveClient {
     String? operatingSystem,
     Directory? systemTemp,
     HglMetadataCache? metadataCache,
+    ZemEffectDatabase? zemDatabase,
     Uri? baseUri,
     HglHttpTransport? transport,
     Duration connectionTimeout =
@@ -406,6 +412,7 @@ class HglArchiveClient {
       customEffectsDirectory: paths.customEffectsDir,
       metadataCache:
           metadataCache ?? HglMetadataCache(file: paths.hglMetadataCacheFile),
+      zemDatabase: zemDatabase,
       baseUri: baseUri,
       transport: transport,
       connectionTimeout: connectionTimeout,
@@ -474,12 +481,124 @@ class HglArchiveClient {
     );
   }
 
+  /// Resolves the best-matching offline [ZemEffectVariant] for [entry] under
+  /// archive [target] using [ZemEffectDatabase.resolvePreDownload] (zero HTTP
+  /// requests).
+  static ZemEffectVariant? resolveZemVariantForEntry(
+    ZemEffectDatabase? zemDatabase,
+    HglArchiveTarget target,
+    HglCatalogEntry entry, {
+    ZemPedalTarget? preferredPedal,
+  }) {
+    if (zemDatabase == null) return null;
+    final pedal = preferredPedal ?? ZemPedalTarget.fromHglTarget(target);
+    return zemDatabase.resolvePreDownload(
+      stemOrFile: entry.zd2FileName,
+      effectId: entry.effectId,
+      version: entry.version,
+      preferredPedal: pedal,
+    );
+  }
+
+  /// Enriches [entry] offline from a resolved ZEM [variant] without overwriting
+  /// existing human-readable names, categories, or cached `TXE1` descriptions.
+  static HglCatalogEntry applyZemMetadataToEntry(
+    HglCatalogEntry entry,
+    ZemEffectVariant? variant, {
+    ZemEffectDatabase? zemDatabase,
+  }) {
+    if (variant == null) return entry;
+
+    String? nextDisplayName = entry.displayName;
+    if (!entry.hasDisplayName) {
+      final candidateName = _sanitizeDisplayNameForStem(
+        variant.name,
+        entry.normalizedStem,
+      );
+      if (candidateName != null) {
+        nextDisplayName = candidateName;
+      }
+    }
+
+    String? nextCategory = entry.category;
+    if (nextCategory == null || nextCategory.trim().isEmpty) {
+      final typeMapping = zemDatabase?.byTypeInDevice[variant.typeInDevice];
+      final candidateCategory =
+          (typeMapping != null && typeMapping.typeInProgram.trim().isNotEmpty)
+          ? typeMapping.typeInProgram.trim()
+          : (variant.type.trim().isNotEmpty
+                ? variant.type.trim()
+                : variant.typeInDevice.trim());
+      if (candidateCategory.isNotEmpty) {
+        nextCategory = candidateCategory;
+      }
+    }
+
+    String? nextDescription = entry.description;
+    if (!entry.hasDescription && variant.description.trim().isNotEmpty) {
+      nextDescription = variant.description.trim();
+    }
+
+    if (nextDisplayName == entry.displayName &&
+        nextCategory == entry.category &&
+        nextDescription == entry.description) {
+      return entry;
+    }
+
+    return entry.copyWith(
+      displayName: nextDisplayName,
+      category: nextCategory,
+      description: nextDescription,
+    );
+  }
+
+  /// Offline-enriches all entries in [catalog] using [zemDatabase] (filling
+  /// missing canonical ZEM effect names, `Types ZD2` categories, and
+  /// descriptions while preserving existing names and cached `TXE1`
+  /// descriptions) with zero network requests.
+  static HglCatalog enrichCatalogWithZem(
+    HglCatalog catalog,
+    ZemEffectDatabase? zemDatabase,
+  ) {
+    if (zemDatabase == null || catalog.entries.isEmpty) return catalog;
+    bool changed = false;
+    final enriched = <HglCatalogEntry>[];
+    for (final entry in catalog.entries) {
+      final variant = resolveZemVariantForEntry(
+        zemDatabase,
+        catalog.target,
+        entry,
+      );
+      final updated = applyZemMetadataToEntry(
+        entry,
+        variant,
+        zemDatabase: zemDatabase,
+      );
+      if (!identical(updated, entry) && updated != entry) {
+        changed = true;
+      }
+      enriched.add(updated);
+    }
+    if (!changed) return catalog;
+    return HglCatalog(
+      target: catalog.target,
+      entries: enriched,
+      sourceUri: catalog.sourceUri,
+      fetchedAt: catalog.fetchedAt,
+    );
+  }
+
   /// Fetches and parses `<MODEL_DIR>/HGL_AllZDL.lst` for [target], enriching
   /// entries via instant local-first metadata resolution (cache, local custom
-  /// `.ZD2` library, and built-in [EffectCatalogRegistry]) with zero extra HTTP
-  /// calls.
-  Future<HglCatalog> fetchCatalog(HglArchiveTarget target) async {
+  /// `.ZD2` library, built-in [EffectCatalogRegistry], and offline
+  /// [ZemEffectDatabase]) with zero extra HTTP calls.
+  Future<HglCatalog> fetchCatalog(
+    HglArchiveTarget target, {
+    ZemEffectDatabase? zemDatabase,
+  }) async {
     final uri = target.catalogIndexUri(baseUri: baseUri);
+    final effectiveZemDb =
+        zemDatabase ?? this.zemDatabase ?? EffectCatalogRegistry.zemDatabase;
     diagnosticsLog?.info(
       logCategory,
       'Fetching HGL catalog for ${target.displayName}: $uri',
@@ -488,10 +607,18 @@ class HglArchiveClient {
     final response = await _getRequired(uri);
     final rawText = utf8.decode(response.bodyBytes, allowMalformed: true);
     final rawEntries = HglCatalogParser.parseLines(rawText, sourceUri: uri);
-    final localMetadata = await resolveLocalMetadata(target, rawEntries);
+    final localMetadata = await resolveLocalMetadata(
+      target,
+      rawEntries,
+      zemDatabase: effectiveZemDb,
+    );
     final enrichedEntries = [
       for (final entry in rawEntries)
-        applyMetadataToEntry(entry, localMetadata[entry.normalizedStem]),
+        applyZemMetadataToEntry(
+          applyMetadataToEntry(entry, localMetadata[entry.normalizedStem]),
+          resolveZemVariantForEntry(effectiveZemDb, target, entry),
+          zemDatabase: effectiveZemDb,
+        ),
     ];
 
     diagnosticsLog?.info(
@@ -515,17 +642,23 @@ class HglArchiveClient {
   ///    [Zd2Parser.parse] on stored `.ZD2` binaries, falling back to stored
   ///    entry metadata).
   /// 3. Signal Chain's built-in [EffectCatalogRegistry].
+  /// 4. Offline [ZemEffectDatabase.resolvePreDownload] (filling missing names
+  ///    and descriptions without overwriting cached `TXE1` descriptions or
+  ///    polluting `hgl_metadata_cache.json`).
   ///
-  /// Any newly discovered metadata is persisted into [metadataCache].
+  /// Any newly discovered non-ZEM metadata is persisted into [metadataCache].
   Future<Map<String, HglEffectMetadata>> resolveLocalMetadata(
     HglArchiveTarget target,
-    List<HglCatalogEntry> entries,
-  ) async {
+    List<HglCatalogEntry> entries, {
+    ZemEffectDatabase? zemDatabase,
+  }) async {
     await metadataCache.load();
     if (entries.isEmpty) {
       return const {};
     }
 
+    final effectiveZemDb =
+        zemDatabase ?? this.zemDatabase ?? EffectCatalogRegistry.zemDatabase;
     final localByStem = await _indexLocalCustomEffectsByStem();
     final builtInLookup = _buildBuiltInCatalogLookup(target);
 
@@ -539,13 +672,25 @@ class HglArchiveClient {
 
       HglEffectMetadata? meta = metadataCache.get(target.directoryName, stem);
 
-      // 1. Direct 32-bit effectId match against built-in MS+ catalogs
-      //    (selected target.deviceFamily first, then cross-family MS+ fallback).
+      // 1. Direct 32-bit effectId match against built-in MS+ catalogs.
+      //    Prefer same-family match first; only fall back to cross-family
+      //    effectId lookup when ZEM does not have an exact filename match
+      //    (avoiding cross-model Effect ID collisions like 0x07000060
+      //    BitCrush vs MS-70CDR+ MonoSynth).
       if (entry.effectId != null) {
-        final idDef = builtInLookup.lookupByEffectId(
-          entry.effectId,
-          preferredFamily: target.deviceFamily,
-        );
+        final exactZemVariant = effectiveZemDb != null
+            ? resolveZemVariantForEntry(effectiveZemDb, target, entry)
+            : null;
+        final hasExactZemFileMatch =
+            exactZemVariant != null &&
+            exactZemVariant.fileInDevice ==
+                ZemEffectDatabase.normalizeFileName(entry.zd2FileName);
+        final idDef =
+            builtInLookup.lookupByEffectId(
+              entry.effectId,
+              preferredFamily: target.deviceFamily,
+              allowCrossFamilyFallback: !hasExactZemFileMatch,
+            );
         if (idDef != null) {
           final catName = _sanitizeDisplayNameForStem(idDef.name, stem);
           final catDesc = idDef.description?.trim();
@@ -622,6 +767,30 @@ class HglArchiveClient {
               cacheDirty = true;
             }
             meta = metadataCache.get(target.directoryName, stem) ?? next;
+          }
+        }
+      }
+
+      // 4. Offline ZEM database fallback (fills missing name/description in
+      //    memory without overwriting cached TXE1 descriptions or polluting
+      //    hgl_metadata_cache.json).
+      if (effectiveZemDb != null &&
+          (meta == null || !meta.hasDisplayName || !meta.hasDescription)) {
+        final variant = resolveZemVariantForEntry(
+          effectiveZemDb,
+          target,
+          entry,
+        );
+        if (variant != null) {
+          final zemName = _sanitizeDisplayNameForStem(variant.name, stem);
+          final zemDesc = variant.description.trim();
+          final zemMeta = HglEffectMetadata(
+            displayName: zemName,
+            description: zemDesc.isNotEmpty ? zemDesc : null,
+            updatedAt: now,
+          );
+          if (!zemMeta.isEmpty) {
+            meta = meta != null ? zemMeta.mergeWith(meta) : zemMeta;
           }
         }
       }
@@ -1664,10 +1833,12 @@ class _BuiltInCatalogLookup {
   });
 
   /// Looks up a built-in MS+ catalog entry by 32-bit [effectId], checking
-  /// [preferredFamily] first before falling back across all MS+ catalogs.
+  /// [preferredFamily] first before falling back across all MS+ catalogs
+  /// (when [allowCrossFamilyFallback] is `true`).
   EffectDefinition? lookupByEffectId(
     int? effectId, {
     DeviceFamily? preferredFamily,
+    bool allowCrossFamilyFallback = true,
   }) {
     if (effectId == null || effectId <= 0) return null;
     final id = effectId & 0xFFFFFFFF;
@@ -1675,7 +1846,7 @@ class _BuiltInCatalogLookup {
       final familyMatch = byFamilyAndEffectId[(preferredFamily, id)];
       if (familyMatch != null) return familyMatch;
     }
-    return byEffectIdFallback[id];
+    return allowCrossFamilyFallback ? byEffectIdFallback[id] : null;
   }
 
   /// Looks up a built-in MS+ catalog entry by hex or decimal [rawEffectId].

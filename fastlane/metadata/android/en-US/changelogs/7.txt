@@ -1,0 +1,4 @@
+- Offline Zoom Effect Manager (ZEM) .ZD2 database integration (870 effect variants & 22 Types ZD2 category mappings).
+- ZEM-backed cross-pedal .ZD2 remapping: 0x0C target mask patching, per-pedal Types ZD2 0x5F placement, and 0x60 O/A Effect ID collision auto-resolution.
+- ZEM compatibility badges, transparent install patch preview, and incompatibility/priority guardrails across Local Library and HGL Archive Browser.
+
