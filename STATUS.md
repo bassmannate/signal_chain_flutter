@@ -14,6 +14,7 @@
 - [x] **In-Memory `.ZD2` Header Remapper & `alt. index` Reverse-Lookup (`Phase 3A`):** `Zd2HeaderPatcher` (`0x0C` target mask patching, `0x5F` `Types ZD2` category placement, `0x60` `O`/`A` Effect ID selection & `FLST_SEQ.ZT2` collision auto-resolution) wired into `ZoomOnboardEffectManager` and `DeviceConnectionController`, plus `EffectCatalogRegistry` and `PatchEffectCompatibility` `alt. index` reverse-lookup.
 - [x] **ZEM Compatibility UI & Offline HGL Archive Enrichment (`Phase 3B`):** `ZemCompatibilityBadge`, unified `showZd2InstallConfirmationDialog` binary patch preview with interactive `O`/`A` selector, `n` / priority `255` incompatibility guardrail, offline `HglArchiveBrowserDialog` enrichment, `"Hide incompatible (n)"` filter, and direct pedal installation.
 - [x] **Hardware Verification (`Zoom MS-60B+`):** Verified cross-pedal `BitCrush` install, patch load, and clean uninstall on physical `MS-60B+` hardware.
+- [x] **Windows CI Runner `unzip` Fix (`.github/workflows/release.yml`):** Added `choco install unzip -y --no-progress` (`if: runner.os == 'Windows'`, `shell: pwsh`) before `subosito/flutter-action@v2` in `build-windows` so Git Bash finds `unzip.exe` on `PATH` during Flutter SDK extraction.
 
 ---
 
