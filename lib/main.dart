@@ -776,7 +776,10 @@ class _SignalChainAppState extends State<SignalChainApp> {
                     bodyConstraints.maxHeight,
                   );
                   final showSideBySidePalette =
-                      bodyConstraints.maxWidth >= 700 && !isShortBody;
+                      ResponsiveLayoutMetrics.shouldShowSideBySidePalette(
+                    bodyWidth: bodyConstraints.maxWidth,
+                    bodyHeight: bodyConstraints.maxHeight,
+                  );
 
                   final stripWidget = Padding(
                     padding: EdgeInsets.all(pad),
@@ -784,6 +787,12 @@ class _SignalChainAppState extends State<SignalChainApp> {
                   );
 
                   if (showSideBySidePalette) {
+                    final availableContentWidth =
+                        (bodyConstraints.maxWidth - (pad * 3)).clamp(0.0, double.infinity);
+                    final paletteWidth =
+                        ResponsiveLayoutMetrics.computePalettePanelWidth(
+                      availableContentWidth,
+                    );
                     return Column(
                       children: [
                         stripWidget,
@@ -794,14 +803,14 @@ class _SignalChainAppState extends State<SignalChainApp> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Expanded(
-                                  flex: 3,
                                   child: SlotInspectorWidget(
                                     controller: _editorController,
+                                    showEffectPickerButton: false,
                                   ),
                                 ),
                                 SizedBox(width: pad),
                                 SizedBox(
-                                  width: metrics.palettePanelWidth,
+                                  width: paletteWidth,
                                   child: EffectBankPaletteWidget(
                                     controller: _editorController,
                                   ),
@@ -965,7 +974,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
           color: isActive ? StudioTheme.surfaceElevated : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
           border: isActive
-              ? Border.all(color: StudioTheme.colorModulation.withValues(alpha: 0.6))
+              ? Border.all(color: StudioTheme.colorPrimaryAction.withValues(alpha: 0.6))
               : null,
         ),
         child: FittedBox(
@@ -977,7 +986,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
               Icon(
                 icon,
                 size: 16,
-                color: isActive ? StudioTheme.colorModulation : Colors.grey,
+                color: isActive ? StudioTheme.colorPrimaryAction : Colors.grey,
               ),
               const SizedBox(width: 6),
               Text(

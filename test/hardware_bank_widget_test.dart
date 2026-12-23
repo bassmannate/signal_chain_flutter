@@ -105,7 +105,10 @@ void main() {
       expect(editorController.patch?.tempo, equals(120));
       expect(find.text('120 BPM'), findsOneWidget);
 
-      // Slide tempo
+      // Open tempo popover & slide tempo
+      await tester.tap(find.byKey(const Key('patch_tempo_display')));
+      await tester.pump();
+      await tester.pump();
       await tester.drag(find.byKey(const Key('patch_tempo_slider')), const Offset(50, 0));
       await tester.pump();
       expect(editorController.patch?.tempo, greaterThan(120));
@@ -187,6 +190,12 @@ void main() {
         await tester.pump();
         expect(editableState.renderEditable.maxScrollExtent, equals(0.0));
 
+        // Verify popover slider is open and synced while inline editing
+        final slider = tester.widget<Slider>(
+          find.byKey(const Key('patch_tempo_slider')),
+        );
+        expect(slider.value, equals(120.0));
+
         // Type valid BPM and press Done/Enter
         await tester.enterText(textFieldFinder, '145');
         await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -196,10 +205,14 @@ void main() {
         expect(find.byKey(const Key('patch_tempo_textfield')), findsNothing);
         expect(find.text('145 BPM'), findsOneWidget);
 
-        final slider = tester.widget<Slider>(
+        // Re-open popover and confirm slider reflects 145 BPM
+        await tester.tap(displayFinder);
+        await tester.pump();
+        await tester.pump();
+        final updatedSlider = tester.widget<Slider>(
           find.byKey(const Key('patch_tempo_slider')),
         );
-        expect(slider.value, equals(145.0));
+        expect(updatedSlider.value, equals(145.0));
 
         final messagesFromTextEdit = List<MidiMessage>.from(transport.sentMessages);
         expect(messagesFromTextEdit, isNotEmpty);

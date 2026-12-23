@@ -319,8 +319,14 @@ class PatchLibraryController extends ChangeNotifier {
   }
 
   /// Loads [patch] from the library directly into [editorController].
-  void loadIntoEditor(Patch patch, PatchEditorController editorController) {
+  ///
+  /// Returns the newly selected [DeviceFamily] when loading offline triggered
+  /// an automatic device-view switch, or `null` if the active family stayed unchanged.
+  DeviceFamily? loadIntoEditor(Patch patch, PatchEditorController editorController) {
+    final previousFamily = editorController.connectionController.activeFamily;
     editorController.loadPatch(patch);
+    final nextFamily = editorController.connectionController.activeFamily;
+    return nextFamily != previousFamily ? nextFamily : null;
   }
 
   /// Exports [patch] to a formatted JSON string.

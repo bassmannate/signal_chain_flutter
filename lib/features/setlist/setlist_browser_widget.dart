@@ -40,7 +40,7 @@ class SetlistBrowserWidget extends StatelessWidget {
                   const Icon(
                     Icons.queue_music,
                     size: 18,
-                    color: StudioTheme.colorDynamics,
+                    color: StudioTheme.colorActive,
                   ),
                   const SizedBox(width: 6),
                   const Expanded(
@@ -60,7 +60,7 @@ class SetlistBrowserWidget extends StatelessWidget {
                     icon: const Icon(
                       Icons.add_circle_outline,
                       size: 20,
-                      color: StudioTheme.colorDynamics,
+                      color: StudioTheme.colorActive,
                     ),
                     tooltip: 'Create Setlist',
                     padding: EdgeInsets.zero,
@@ -122,7 +122,7 @@ class SetlistBrowserWidget extends StatelessWidget {
                           PopupMenuItem(value: 'midi', child: Text('MIDI Foot-Controller...')),
                           PopupMenuItem(
                             value: 'delete',
-                            child: Text('Delete Setlist', style: TextStyle(color: Colors.redAccent)),
+                            child: Text('Delete Setlist', style: TextStyle(color: StudioTheme.colorDestructive)),
                           ),
                         ],
                       ),
@@ -154,7 +154,7 @@ class SetlistBrowserWidget extends StatelessWidget {
                       icon: const Icon(Icons.play_arrow, size: 16),
                       label: const Text('Perform Live', style: TextStyle(fontSize: 12)),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: StudioTheme.colorDynamics,
+                        backgroundColor: StudioTheme.colorActive,
                         foregroundColor: Colors.black,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       ),
@@ -282,8 +282,8 @@ class SetlistBrowserWidget extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: isCurrent
-                ? StudioTheme.colorDynamics
-                : (isMissing ? Colors.amber : StudioTheme.surfaceBorder),
+                ? StudioTheme.colorActive
+                : (isMissing ? StudioTheme.colorWarning : StudioTheme.surfaceBorder),
             width: isCurrent ? 1.5 : 1,
           ),
         ),
@@ -295,7 +295,7 @@ class SetlistBrowserWidget extends StatelessWidget {
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: isCurrent
-                    ? StudioTheme.colorDynamics.withValues(alpha: 0.2)
+                    ? StudioTheme.colorActive.withValues(alpha: 0.2)
                     : StudioTheme.surface,
                 borderRadius: BorderRadius.circular(6),
               ),
@@ -304,7 +304,7 @@ class SetlistBrowserWidget extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
-                  color: isCurrent ? StudioTheme.colorDynamics : Colors.grey,
+                  color: isCurrent ? StudioTheme.colorActive : Colors.grey,
                 ),
               ),
             ),
@@ -320,7 +320,7 @@ class SetlistBrowserWidget extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.bold,
-                      color: isMissing ? Colors.amberAccent : Colors.white,
+                      color: isMissing ? StudioTheme.colorWarning : Colors.white,
                     ),
                   ),
                   Text(
@@ -344,7 +344,7 @@ class SetlistBrowserWidget extends StatelessWidget {
                     Icons.warning_amber_rounded,
                     key: Key('setlist_browser_entry_missing_icon_${entry.id}'),
                     size: 16,
-                    color: Colors.amberAccent,
+                    color: StudioTheme.colorWarning,
                   ),
                 ),
               ),
@@ -374,7 +374,7 @@ class SetlistBrowserWidget extends StatelessWidget {
               onPressed: () => _showEditEntryDialog(context, setlist, entry),
             ),
             IconButton(
-              icon: const Icon(Icons.close, size: 15, color: Colors.redAccent),
+              icon: const Icon(Icons.close, size: 15, color: StudioTheme.colorDestructive),
               tooltip: 'Remove Entry',
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -464,7 +464,7 @@ class SetlistBrowserWidget extends StatelessWidget {
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+            style: TextButton.styleFrom(foregroundColor: StudioTheme.colorDestructive),
             child: const Text('Delete'),
           ),
         ],

@@ -12,10 +12,12 @@ import 'rotary_knob_widget.dart';
 /// an adaptive grid of rotary knobs for known effect parameters and algorithm swapping.
 class SlotInspectorWidget extends StatefulWidget {
   final PatchEditorController controller;
+  final bool showEffectPickerButton;
 
   const SlotInspectorWidget({
     super.key,
     required this.controller,
+    this.showEffectPickerButton = true,
   });
 
   @override
@@ -38,7 +40,11 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
         final selectedIndex = widget.controller.selectedSlotIndex;
         final slot = widget.controller.selectedSlot;
         if (slot == null) {
+          final isEmptyPatch = patch != null && patch.slots.isEmpty;
           return Container(
+            key: isEmptyPatch
+                ? const Key('slot_inspector_empty_patch_state')
+                : null,
             padding: const EdgeInsets.all(24),
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -46,9 +52,38 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: StudioTheme.surfaceBorder),
             ),
-            child: const Text(
-              'Select an effect slot above to inspect and edit parameters',
-              style: TextStyle(color: Colors.grey, fontSize: 14),
+            child: SingleChildScrollView(
+              child: isEmptyPatch
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.graphic_eq,
+                          size: 32,
+                          color: Colors.grey.shade600,
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Empty Patch (Dry Signal)',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'No effects in this signal chain yet. Add an effect from the Effects Palette or click + Add Effect above.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey, fontSize: 12.5),
+                        ),
+                      ],
+                    )
+                  : const Text(
+                      'Select an effect slot above to inspect and edit parameters',
+                      style: TextStyle(color: Colors.grey, fontSize: 14),
+                    ),
             ),
           );
         }
@@ -148,7 +183,7 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                               const Icon(
                                 Icons.warning_amber_rounded,
                                 size: 16,
-                                color: Colors.amberAccent,
+                                color: StudioTheme.colorWarning,
                               ),
                               const SizedBox(width: 8),
                               Flexible(
@@ -159,7 +194,7 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                   style: const TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Colors.amberAccent,
+                                    color: StudioTheme.colorWarning,
                                   ),
                                 ),
                               ),
@@ -179,9 +214,9 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                   style: TextStyle(fontSize: 11),
                                 ),
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.amberAccent,
+                                  foregroundColor: StudioTheme.colorWarning,
                                   side: const BorderSide(
-                                    color: StudioTheme.colorDirty,
+                                    color: StudioTheme.colorWarning,
                                   ),
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
@@ -222,7 +257,7 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                   style: TextStyle(fontSize: 11),
                                 ),
                                 style: TextButton.styleFrom(
-                                  foregroundColor: Colors.redAccent,
+                                  foregroundColor: StudioTheme.colorDestructive,
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
                                     vertical: 4,
@@ -274,24 +309,25 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                         availableEffects,
                         maxWidth: isNarrow ? 165 : 210,
                       ),
-                      IconButton(
-                        key: const Key('open_effect_picker_button'),
-                        icon: const Icon(Icons.search, size: 20, color: StudioTheme.colorModulation),
-                        tooltip: 'Browse Effect Catalog',
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        onPressed: () async {
-                          final selected = await EffectPickerDialog.show(
-                            context: context,
-                            deviceFamily: family,
-                            currentEffectId: slot.effectId,
-                            title: 'Change Slot #${slot.slotIndex + 1} Effect',
-                            editorController: widget.controller,
-                          );
-                          if (selected != null) {
-                            widget.controller.changeSlotEffect(slot.slotIndex, selected.effectId);
-                          }
-                        },
-                      ),
+                      if (widget.showEffectPickerButton)
+                        IconButton(
+                          key: const Key('open_effect_picker_button'),
+                          icon: const Icon(Icons.search, size: 20, color: StudioTheme.colorPrimaryAction),
+                          tooltip: 'Browse Effect Catalog',
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          onPressed: () async {
+                            final selected = await EffectPickerDialog.show(
+                              context: context,
+                              deviceFamily: family,
+                              currentEffectId: slot.effectId,
+                              title: 'Change Slot #${slot.slotIndex + 1} Effect',
+                              editorController: widget.controller,
+                            );
+                            if (selected != null) {
+                              widget.controller.changeSlotEffect(slot.slotIndex, selected.effectId);
+                            }
+                          },
+                        ),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -319,12 +355,12 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: _showHidden
-                                  ? StudioTheme.colorModulation.withValues(alpha: 0.2)
+                                  ? StudioTheme.colorPrimaryAction.withValues(alpha: 0.2)
                                   : StudioTheme.surfaceElevated,
                               borderRadius: BorderRadius.circular(4),
                               border: Border.all(
                                 color: _showHidden
-                                    ? StudioTheme.colorModulation
+                                    ? StudioTheme.colorPrimaryAction
                                     : StudioTheme.surfaceBorder,
                               ),
                             ),
@@ -334,8 +370,8 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
                                 color: _showHidden
-                                    ? StudioTheme.colorModulation
-                                    : Colors.grey.shade400,
+                                    ? StudioTheme.colorPrimaryAction
+                                    : StudioTheme.colorNeutralMuted,
                               ),
                             ),
                           ),
@@ -409,6 +445,16 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
           fontWeight: FontWeight.bold,
           color: Colors.white,
         ),
+        selectedItemBuilder: (context) => availableEffects.map((def) {
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              def.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          );
+        }).toList(),
         items: availableEffects.map((def) {
           return DropdownMenuItem<String>(
             value: def.effectId,

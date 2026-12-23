@@ -224,21 +224,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(chainScroll.controller!.offset, greaterThan(0.0));
 
-        // 2. Preset Library device family chips horizontal scroll on narrow width
-        final libraryScrollFinder = find.descendant(
-          of: find.byKey(const Key('library_filters_horizontal_scroll')),
-          matching: find.byType(SingleChildScrollView),
-        );
-        final libraryScroll = tester.widget<SingleChildScrollView>(libraryScrollFinder);
-        expect(libraryScroll.controller!.offset, equals(0.0));
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: tester.getCenter(libraryScrollFinder),
-            scrollDelta: const Offset(0, 120),
-          ),
-        );
+        // 2. Preset Library device filter dropdown replaces horizontal chip scrollbar
+        final deviceFilterFinder = find.byKey(const Key('library_device_filter_dropdown'));
+        expect(deviceFilterFinder, findsOneWidget);
+        expect(find.text('All Devices'), findsOneWidget);
+        await tester.tap(deviceFilterFinder);
         await tester.pumpAndSettle();
-        expect(libraryScroll.controller!.offset, greaterThan(0.0));
+        await tester.tap(find.text('Zoom MS-60B+').last);
+        await tester.pumpAndSettle();
+        expect(library.deviceFilter, equals(DeviceFamily.zoomMs60bPlus));
       },
     );
 
@@ -342,6 +336,10 @@ void main() {
     testWidgets(
       'PatchLibraryDrawerOrPanel supports multi-select checkbox tag dropdown with AND filtering, summary counts, and Clear tags',
       (tester) async {
+        tester.view.physicalSize = const Size(1200, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
         final transport = MockMidiTransport();
         final connection = DeviceConnectionController(
           transport: transport,
@@ -392,7 +390,7 @@ void main() {
             home: Scaffold(
               body: SizedBox(
                 width: 320,
-                height: 600,
+                height: 800,
                 child: PatchLibraryDrawerOrPanel(
                   libraryController: library,
                   editorController: editor,

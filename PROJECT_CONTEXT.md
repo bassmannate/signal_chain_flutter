@@ -2,8 +2,9 @@
 
 ## 1. Project Overview
 
-`signal_chain_flutter` is a cross-platform rewrite of the Node.js/Electron `signal-chain` patch editor and preset library manager. It provides real-time parameter editing, preset management, bank backup/restore, and chain reorganization for guitar and bass multi-effects processors, specifically:
-- **Zoom MS Plus Series** pedals (e.g., MS-50G+, MS-60B+, MS-70CDR+, MS-200+).
+`signal_chain_flutter` is a cross-platform rewrite of the Node.js/Electron `signal-chain` patch editor and preset library manager. It provides real-time parameter editing, preset management, bank backup/restore, custom `.ZD2`/`.ZIC` onboard effect management, live Stage Mode, and chain reorganization for guitar and bass multi-effects processors:
+- **Zoom MS Plus Series** pedals (`MS-50G+`, `MS-60B+`, `MS-70CDR+`, `MS-200D+`).
+- **Zoom Four Series** pedals (`B1X FOUR`, `B1 FOUR`, `G1X FOUR`, `G1 FOUR`).
 - **Line 6 Bass Pod Pro** rackmount multi-effects processors.
 
 The goal of this Flutter rewrite is to replace the heavier Electron desktop footprint with a high-performance, single-codebase application capable of running smoothly across desktop and mobile devices.
@@ -39,6 +40,10 @@ The goal of this Flutter rewrite is to replace the heavier Electron desktop foot
 - **Milestone 18:** Landscape Stage Mode Dashboard & Hardware Tuner Toggle (`DeviceProtocol.buildTunerToggleMessages` / `isTunerStateChange` / `parseTunerStateChange`, `DeviceConnectionController` & `SetlistController` `isTunerActive` state with auto-reset on patch switch/disconnect, and `toolbar_tuner_toggle_button` in `ConnectionBarWidget`) — **Completed**
 - **Milestone 18.1:** Landscape Stage Mode Re-Layout & Verified Zoom MS Plus 7-Byte Tuner SysEx Fix (`SetlistPerformanceView` landscape layout updated to `~22%` left column with `stage_setlist_selector`, compact `stage_landscape_patch_box`, `PREV`/`NEXT`, `stage_tuner_toggle_button`, and auto-scrolling `stage_setlist_patch_list` + `~78%` right `stage_landscape_effects_panel` displaying giant category-colored effect stompboxes `stage_stomp_slot_*` for the active patch; `ZoomMsPlusProtocol` tuner toggle fixed to 7-byte SysEx `F0 52 00 6E 64 0B F7` ON / `F0 52 00 6E 64 0C F7` OFF) — **Completed**
 - **Milestone 19A:** Zoom B1X FOUR / B1 FOUR Hardware Protocol, Catalog & `.zb1f` Support (`DeviceGeneration.zoomFour` hardware profiles `ZoomFourProfile` for `B1X FOUR`, `B1 FOUR`, `G1X FOUR`, `G1 FOUR`, USB & `0x6E` identity reply detection `0x0C`–`0x0F` without MS+ collision, 5-slot `ZoomFourProtocol` & `PtcfCodec` with 50-patch `10`–`59` numbering, `ZoomFourCatalog` with all 99 authoritative ZDL7 B1X FOUR / 93 B1 FOUR effects and strict ZDL7-vs-MS+ catalog isolation, ToneLib `.zb1f`/`.zg1f` export & import adapters, controller/UI integration, and cross-generation write protection) — **Completed**
+- **Release `v1.4.0` (`1.4.0+5`):** Hardware-Verified Onboard Zoom `.ZD2` & `.ZIC` Effect Management (`ZoomFileTransferService`, `ZoomOnboardEffectManager`, `FlstSeqParser`/`FlstSeqDocument`, pure-Dart `SimpleZipReader` & `ZicCompanionFinder`, `0x5F` category remapping, `100 KiB` flash floor, automatic local backups under `backups/flst_seq/`, `backups/zd2/`, `backups/zic/`, in-memory patch-usage removal warnings, 4-tier `EffectOrigin` provenance badges, missing-effect guards, pedal-matched effect palette categorization, and `AboutDiagnosticsDialog`) — **Completed**
+- **Release `v1.5.0` (`1.5.0+6`):** Direct Zoom Handy Guitar Lab Archive Browser (`lib/core/archive/` lenient JSON/CSV/TSV `HGL_AllZDL.lst` parser, `HglArchiveClient` with `.zip`/`.ZIP` `404` fallback for `MS-60B+`, `MS-50G+`, `MS-70CDR+`, `MS-200D+`, `MS-80IR+`, `HglMetadataCache` with 32-bit `effectId` lookup & stem-identical/`"CMN 0"` guards, `HglArchiveBrowserDialog` with auto `.ZD2`+`.ZIC` pairing and batch downloads, plus Android Maven Central mirror CI hardening) — **Completed**
+- **Release `v1.6.0` (`1.6.0+7`):** Offline ZEM Effects `.ZD2` Database & Cross-Pedal Remapper (`tool/import_zem_zd2.py` stdlib importer generating `assets/data/zem_effects_zd2.json` with 870 variants & 22 `Types ZD2` mappings, `ZemEffectDatabase`, `Zd2HeaderPatcher` in-memory `0x0C` target mask / `0x5F` category / `0x60` `O`/`A` Effect ID patching & CRC32 recomputation with `FLST_SEQ.ZT2` collision auto-resolution, `alt. index` reverse-lookup in `EffectCatalogRegistry` & `PatchEffectCompatibility`, `zem_compatibility_ui.dart` badges/install preview/`n` override guardrail, hardware-verified `BitCrush` install on `MS-60B+`, and Windows CI `unzip` fix) — **Completed**
+- **Release `v1.7.0` (`1.7.0+8`):** UI Clarity, Layout Rebalance, In-App User Guide & Plain-English Effect Legends (Phase 2A: `ConnectionBarWidget` / `PatchMetadataHeaderWidget` / `SignalChainStripWidget` cleanup, responsive 3:2 editor/palette split, 9-model Preset Library dropdown, empty 0-slot Zoom patch editing; Phase 2B: semantic `StudioTheme` UI chrome tokens, consistent green `ON`/grey `BYP` LEDs, offline auto-switch vs connected mismatch banner on `Load`; Phase 2C: Line 6 badge tint separation, brightened offline `Write to Pedal...` contrast, 4-tab `UserGuideDialog` & shared `CustomEffectsZemLegendContent`, tappable `? Legend` buttons & collapsible `Technical Details` `ExpansionTile` in effect/install dialogs, `docs/USER_GUIDE.md`, refreshed `README.md` / `PROJECT_CONTEXT.md` / `STATUS.md`) — **Completed** *(physical `MS-60B+` 0-slot live verification pending)*
 
 ---
 
@@ -69,7 +74,7 @@ The project adheres strictly to Clean Architecture separation of concerns:
 
 ```
 [ UI / Presentation (lib/features/) ]
-            │ (Watches Riverpod State)
+            │ (Listens to ChangeNotifier Controllers)
             ▼
 [ Domain State & Controllers (lib/features/*/controllers) ]
             │ (Manipulates immutable models)

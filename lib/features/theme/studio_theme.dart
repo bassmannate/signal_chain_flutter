@@ -25,10 +25,19 @@ class StudioTheme {
   static const Color colorAcoustic = Color(0xFFD4A373); // Warm Acoustic Wood
   static const Color colorBypass = Color(0xFF78909C); // Neutral Slate
 
-  // Status indicators
-  static const Color colorConnected = Color(0xFF00E676);
-  static const Color colorDisconnected = Color(0xFFFF5252);
-  static const Color colorDirty = Color(0xFFFFAB00);
+  // Status indicators & semantic UI chrome tokens
+  static const Color colorConnected = Color(0xFF00E676); // Connected / Active / Compatible
+  static const Color colorActive = Color(0xFF00E676); // Active / Enabled / Stage Mode / Slot ON
+  static const Color colorPrimaryAction = Color(0xFF38BDF8); // Cool studio blue: Save, Load, Import/Export, active tabs, focus
+  static const Color colorHardwareAction = Color(0xFF818CF8); // Indigo/periwinkle: Write to Pedal/Slot, Bank Manager, HW Bank, Manage Effects
+  static const Color colorDeviceLine6Badge = Color(0xFFC490D1); // Muted orchid/violet: Line 6 device badge, distinct from indigo hardware actions
+  static const Color colorWarning = Color(0xFFFFAB00); // Amber: UNSAVED, MISSING, mismatch banner, ZEM rc/prc, active Tuner
+  static const Color colorDirty = colorWarning; // Legacy alias for warning/dirty amber
+  static const Color colorNeutralText = Color(0xFFCBD5E1); // Neutral utility button text/icons
+  static const Color colorNeutralMuted = Color(0xFF94A3B8); // Muted utility/label/BYP text
+  static const Color colorNeutralBorder = Color(0xFF475569); // Neutral utility button borders
+  static const Color colorDisconnected = Color(0xFFFF5252); // Disconnected / error status
+  static const Color colorDestructive = Color(0xFFFF5252); // Destructive actions (delete, remove)
 
   static final RegExp _modWordPattern = RegExp(r'\bmod\b');
 
@@ -143,9 +152,9 @@ class StudioTheme {
     return ThemeData.dark(useMaterial3: true).copyWith(
       scaffoldBackgroundColor: background,
       colorScheme: const ColorScheme.dark(
-        primary: colorModulation,
+        primary: colorPrimaryAction,
         onPrimary: Colors.black,
-        secondary: colorAmpCab,
+        secondary: colorHardwareAction,
         onSecondary: Colors.white,
         surface: surface,
         onSurface: Color(0xFFECEFF1),
@@ -179,19 +188,19 @@ class StudioTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(color: colorModulation, width: 1.5),
+          borderSide: const BorderSide(color: colorPrimaryAction, width: 1.5),
         ),
       ),
       sliderTheme: SliderThemeData(
-        activeTrackColor: colorModulation,
+        activeTrackColor: colorPrimaryAction,
         inactiveTrackColor: surfaceBorderFocused,
         thumbColor: Colors.white,
-        overlayColor: colorModulation.withValues(alpha: 0.2),
+        overlayColor: colorPrimaryAction.withValues(alpha: 0.2),
         trackHeight: 4.0,
       ),
       chipTheme: ChipThemeData(
         backgroundColor: surfaceElevated,
-        selectedColor: colorModulation.withValues(alpha: 0.25),
+        selectedColor: colorPrimaryAction.withValues(alpha: 0.25),
         side: const BorderSide(color: surfaceBorder),
         labelStyle: const TextStyle(fontSize: 12),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),

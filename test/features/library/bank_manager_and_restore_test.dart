@@ -539,7 +539,9 @@ void main() {
       expect(h.library.patches.any((p) => p.name == 'HeaderDup'), isTrue);
       expect(h.library.patches.any((p) => p.id == 'lib_zoom_a' && p.name == 'SlapFunk'), isTrue);
 
-      // 2. Duplicate from PatchLibraryDrawerOrPanel card action
+      // 2. Duplicate from PatchLibraryDrawerOrPanel card overflow menu
+      await tester.tap(find.byKey(const Key('preset_card_menu_lib_zoom_a_button')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('duplicate_patch_lib_zoom_a_button')));
       await tester.pump();
       await tester.enterText(find.byKey(const Key('save_copy_as_name_input')), 'LibDup');

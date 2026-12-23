@@ -5,7 +5,6 @@ import '../../models/device_family.dart';
 import '../../protocols/catalogs/effect_catalog.dart';
 import '../theme/responsive_layout.dart';
 import '../theme/studio_theme.dart';
-import 'custom_effects_dialog.dart';
 import 'effect_origin_badge.dart';
 import 'patch_editor_controller.dart';
 
@@ -186,8 +185,6 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
         EffectCatalogRegistry.catalogRevision,
       ]),
       builder: (context, _) {
-        final family = widget.controller.connectionController.activeFamily;
-        final customCount = EffectCatalogRegistry.customEffectCountForFamily(family);
         final allEffects = _resolveVisibleEffects();
         final dynamicCategories = _buildDynamicCategories(allEffects);
         final effectiveSelectedCategory =
@@ -255,7 +252,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 child: Row(
                   children: [
-                    const Icon(Icons.widgets, size: 15, color: StudioTheme.colorModulation),
+                    const Icon(Icons.widgets, size: 15, color: StudioTheme.colorPrimaryAction),
                     const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
@@ -272,7 +269,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                     ),
                     const SizedBox(width: 4),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: StudioTheme.surfaceElevated,
                         borderRadius: BorderRadius.circular(10),
@@ -283,86 +280,10 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                         style: const TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.bold,
-                          color: StudioTheme.colorModulation,
+                          color: StudioTheme.colorPrimaryAction,
                         ),
                       ),
                     ),
-                    if (family.isZoom6E) ...[
-                      const SizedBox(width: 4),
-                      Tooltip(
-                        message: 'Manage Custom Effects (.ZD2)',
-                        child: InkWell(
-                          key: const Key('palette_custom_effects_button'),
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () => CustomEffectsDialog.show(
-                            context: context,
-                            editorController: widget.controller,
-                            backupRepository: widget
-                                .controller
-                                .connectionController
-                                .flstBackupRepository,
-                          ),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: customCount > 0
-                                  ? StudioTheme.colorCustom.withValues(alpha: 0.18)
-                                  : StudioTheme.surfaceElevated,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: customCount > 0
-                                    ? StudioTheme.colorCustom.withValues(alpha: 0.8)
-                                    : StudioTheme.surfaceBorder,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.extension,
-                                  size: 11,
-                                  color: StudioTheme.colorCustom,
-                                ),
-                                const SizedBox(width: 3),
-                                const Text(
-                                  '.ZD2',
-                                  style: TextStyle(
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.bold,
-                                    color: StudioTheme.colorCustom,
-                                  ),
-                                ),
-                                if (customCount > 0) ...[
-                                  const SizedBox(width: 3),
-                                  Container(
-                                    key: const Key('palette_custom_effects_count'),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 0.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: StudioTheme.colorCustom,
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      '$customCount',
-                                      style: const TextStyle(
-                                        fontSize: 8.5,
-                                        fontWeight: FontWeight.w900,
-                                        color: Colors.black,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
                     if (widget.onClose != null) ...[
                       const SizedBox(width: 4),
                       IconButton(
@@ -384,7 +305,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                   controller: _searchController,
                   style: const TextStyle(fontSize: 12, color: Colors.white),
                   decoration: InputDecoration(
-                    hintText: 'Search effects (e.g. Comp, SVT, Delay)...',
+                    hintText: 'Search effects...',
                     hintStyle: const TextStyle(color: Colors.grey, fontSize: 11.5),
                     prefixIcon: const Icon(Icons.search, size: 16, color: Colors.grey),
                     suffixIcon: _searchQuery.isNotEmpty
@@ -432,7 +353,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(6),
-                      borderSide: const BorderSide(color: StudioTheme.colorModulation),
+                      borderSide: const BorderSide(color: StudioTheme.colorPrimaryAction),
                     ),
                   ),
                   child: DropdownButtonHideUnderline(
@@ -446,7 +367,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                       style: const TextStyle(fontSize: 12, color: Colors.white),
                       items: dynamicCategories.map((cat) {
                         final catColor = cat == 'All'
-                            ? StudioTheme.colorModulation
+                            ? StudioTheme.colorPrimaryAction
                             : StudioTheme.getCategoryColor(cat);
                         return DropdownMenuItem<String>(
                           key: Key('palette_category_item_$cat'),

@@ -113,7 +113,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                 padding: const EdgeInsets.only(left: 14, right: 14, top: 12, bottom: 8),
                 child: Row(
                   children: [
-                    const Icon(Icons.memory, size: 18, color: StudioTheme.colorFilterEq),
+                    const Icon(Icons.memory, size: 18, color: StudioTheme.colorHardwareAction),
                     const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
@@ -130,7 +130,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                     if (widget.libraryController != null) ...[
                       IconButton(
                         key: const Key('open_bank_manager_from_hw_button'),
-                        icon: const Icon(Icons.swap_horiz, size: 18, color: StudioTheme.colorFilterEq),
+                        icon: const Icon(Icons.swap_horiz, size: 18, color: StudioTheme.colorHardwareAction),
                         tooltip: 'Open Side-by-Side Bank Manager',
                         padding: const EdgeInsets.all(2),
                         constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -145,7 +145,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                       const SizedBox(width: 4),
                       IconButton(
                         key: const Key('restore_hardware_bank_button'),
-                        icon: const Icon(Icons.playlist_play, size: 19, color: StudioTheme.colorFilterEq),
+                        icon: const Icon(Icons.playlist_play, size: 19, color: StudioTheme.colorHardwareAction),
                         tooltip: isConnected
                             ? 'Restore Bank...'
                             : 'Connect device to restore bank',
@@ -164,7 +164,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                       const SizedBox(width: 4),
                       IconButton(
                         key: const Key('export_hardware_bank_button'),
-                        icon: const Icon(Icons.ios_share, size: 17, color: StudioTheme.colorFilterEq),
+                        icon: const Icon(Icons.ios_share, size: 17, color: StudioTheme.colorHardwareAction),
                         tooltip: 'Backup Loaded Bank',
                         padding: const EdgeInsets.all(2),
                         constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -192,7 +192,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                     if (isSyncing)
                       IconButton(
                         key: const Key('cancel_bank_sync_button'),
-                        icon: const Icon(Icons.close, size: 17, color: Colors.redAccent),
+                        icon: const Icon(Icons.close, size: 17, color: StudioTheme.colorDestructive),
                         tooltip: 'Cancel Sync',
                         padding: const EdgeInsets.all(2),
                         constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -202,7 +202,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                     else
                       IconButton(
                         key: const Key('sync_device_bank_button'),
-                        icon: const Icon(Icons.sync, size: 18, color: StudioTheme.colorFilterEq),
+                        icon: const Icon(Icons.sync, size: 18, color: StudioTheme.colorHardwareAction),
                         tooltip: isConnected
                             ? 'Sync Device Bank (0–99)'
                             : 'Connect device to sync bank',
@@ -226,7 +226,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                         style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: StudioTheme.colorFilterEq,
+                          color: StudioTheme.colorHardwareAction,
                         ),
                       ),
                     ),
@@ -245,7 +245,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                         key: const Key('bank_sync_progress_bar'),
                         value: syncProgress > 0 ? syncProgress : null,
                         backgroundColor: StudioTheme.surfaceBorder,
-                        valueColor: const AlwaysStoppedAnimation<Color>(StudioTheme.colorFilterEq),
+                        valueColor: const AlwaysStoppedAnimation<Color>(StudioTheme.colorHardwareAction),
                         minHeight: 4,
                       ),
                       const SizedBox(height: 4),
@@ -277,7 +277,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                                   : null,
                               backgroundColor: StudioTheme.surfaceBorder,
                               valueColor: const AlwaysStoppedAnimation<Color>(
-                                StudioTheme.colorFilterEq,
+                                StudioTheme.colorHardwareAction,
                               ),
                               minHeight: 4,
                             ),
@@ -294,7 +294,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                       ),
                       IconButton(
                         key: const Key('hw_cancel_bank_restore_button'),
-                        icon: const Icon(Icons.stop, size: 16, color: Colors.orangeAccent),
+                        icon: const Icon(Icons.stop, size: 16, color: StudioTheme.colorWarning),
                         tooltip: 'Cancel Bank Restore',
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
@@ -371,7 +371,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                     icon: const Icon(Icons.save_alt, size: 16),
                     label: const Text('Write Active Patch to Slot...'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: StudioTheme.colorModulation,
+                      backgroundColor: StudioTheme.colorHardwareAction,
                       foregroundColor: Colors.black,
                       padding: const EdgeInsets.symmetric(vertical: 10),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -428,23 +428,23 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
             hoverPayload.patch.deviceFamily != activeFamily;
 
         final borderColor = isCrossGenHover
-            ? Colors.redAccent
+            ? StudioTheme.colorDestructive
             : isMismatchHover
-                ? Colors.orangeAccent
+                ? StudioTheme.colorWarning
                 : isHovering
-                    ? StudioTheme.colorFilterEq
+                    ? StudioTheme.colorHardwareAction
                     : isActive
-                        ? StudioTheme.colorFilterEq
+                        ? StudioTheme.colorHardwareAction
                         : StudioTheme.surfaceBorder;
 
         final card = Card(
           key: Key('bank_slot_${slot.index}'),
           color: isHovering
               ? (isCrossGenHover
-                  ? Colors.redAccent.withValues(alpha: 0.14)
+                  ? StudioTheme.colorDestructive.withValues(alpha: 0.14)
                   : isMismatchHover
-                      ? Colors.orangeAccent.withValues(alpha: 0.14)
-                      : StudioTheme.colorFilterEq.withValues(alpha: 0.14))
+                      ? StudioTheme.colorWarning.withValues(alpha: 0.14)
+                      : StudioTheme.colorHardwareAction.withValues(alpha: 0.14))
               : isActive
                   ? StudioTheme.surfaceBorder
                   : StudioTheme.surfaceElevated,
@@ -471,11 +471,11 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
                           color: isActive
-                              ? StudioTheme.colorFilterEq.withValues(alpha: 0.2)
+                              ? StudioTheme.colorHardwareAction.withValues(alpha: 0.2)
                               : StudioTheme.surface,
                           borderRadius: BorderRadius.circular(4),
                           border: Border.all(
-                            color: isActive ? StudioTheme.colorFilterEq : StudioTheme.surfaceBorder,
+                            color: isActive ? StudioTheme.colorHardwareAction : StudioTheme.surfaceBorder,
                           ),
                         ),
                         child: Text(
@@ -484,7 +484,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                             fontFamily: 'monospace',
-                            color: isActive ? StudioTheme.colorFilterEq : Colors.white70,
+                            color: isActive ? StudioTheme.colorHardwareAction : Colors.white70,
                           ),
                         ),
                       ),
@@ -521,7 +521,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                                 style: TextStyle(
                                   fontSize: 9,
                                   fontWeight: FontWeight.bold,
-                                  color: StudioTheme.colorFilterEq,
+                                  color: StudioTheme.colorHardwareAction,
                                 ),
                               ),
                           ],
@@ -533,7 +533,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                         const SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: StudioTheme.colorFilterEq),
+                          child: CircularProgressIndicator(strokeWidth: 2, color: StudioTheme.colorHardwareAction),
                         )
                       else ...[
                         // Load button
@@ -548,7 +548,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                         // Quick Write button
                         IconButton(
                           key: Key('write_slot_${slot.index}_button'),
-                          icon: const Icon(Icons.save, size: 16, color: StudioTheme.colorModulation),
+                          icon: const Icon(Icons.save, size: 16, color: StudioTheme.colorHardwareAction),
                           tooltip: 'Write current patch to Slot ${slot.formattedSlotIndex}',
                           padding: const EdgeInsets.all(4),
                           constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
@@ -567,7 +567,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
                             : 'Device mismatch: ${hoverPayload.patch.deviceFamily.displayName} → ${activeFamily.displayName}',
                         style: TextStyle(
                           fontSize: 10,
-                          color: isCrossGenHover ? Colors.redAccent : Colors.orangeAccent,
+                          color: isCrossGenHover ? StudioTheme.colorDestructive : StudioTheme.colorWarning,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -667,7 +667,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: StudioTheme.colorModulation,
+              backgroundColor: StudioTheme.colorHardwareAction,
               foregroundColor: Colors.black,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
@@ -717,7 +717,7 @@ class _HardwareBankBrowserWidgetState extends State<HardwareBankBrowserWidget> {
           content: Text(
             err ?? 'Successfully wrote patch to Slot $slotIndex!',
           ),
-          backgroundColor: err != null ? Colors.redAccent : StudioTheme.colorFilterEq,
+          backgroundColor: err != null ? StudioTheme.colorDestructive : StudioTheme.colorConnected,
         ),
       );
     }

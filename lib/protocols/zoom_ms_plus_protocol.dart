@@ -1164,7 +1164,7 @@ class ZoomMsPlusProtocol extends DeviceProtocol {
         (!isZoomFourEncode && effectiveFamily.supportsConfigurableRightOutput)
             ? RightOutputTap.normalize(
                 patch.rightOutputTapCode,
-                slotCount: numEffects,
+                slotCount: patch.slots.isEmpty ? 0 : numEffects,
               )
             : RightOutputTap.endOfChain;
     prm2Bytes[13] = (prm2Bytes[13] & ~0x0E) | ((encodedTapCode & 0x07) << 1);

@@ -9,7 +9,6 @@ import '../editor/unsaved_changes_dialog.dart';
 import '../editor/write_to_slot_dialog.dart';
 import '../setlist/setlist_browser_widget.dart';
 import '../setlist/setlist_controller.dart';
-import '../theme/horizontal_mouse_scroll_view.dart';
 import '../theme/studio_theme.dart';
 import 'bank_manager_dialog.dart';
 import 'hardware_bank_browser_widget.dart';
@@ -109,7 +108,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                                   Icons.folder,
                                   size: 14,
                                   color: _selectedTabIndex == 0
-                                      ? StudioTheme.colorModulation
+                                      ? StudioTheme.colorPrimaryAction
                                       : Colors.grey,
                                 ),
                                 const SizedBox(width: 4),
@@ -151,7 +150,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                                   Icons.memory,
                                   size: 14,
                                   color: _selectedTabIndex == 1
-                                      ? StudioTheme.colorFilterEq
+                                      ? StudioTheme.colorHardwareAction
                                       : Colors.grey,
                                 ),
                                 const SizedBox(width: 4),
@@ -194,7 +193,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                                     Icons.queue_music,
                                     size: 14,
                                     color: _selectedTabIndex == 2
-                                        ? StudioTheme.colorDynamics
+                                        ? StudioTheme.colorActive
                                         : Colors.grey,
                                   ),
                                   const SizedBox(width: 4),
@@ -251,7 +250,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: Row(
                   children: [
-                    const Icon(Icons.library_music, size: 18, color: StudioTheme.colorModulation),
+                    const Icon(Icons.library_music, size: 18, color: StudioTheme.colorPrimaryAction),
                     const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
@@ -270,7 +269,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       icon: const Icon(
                         Icons.swap_horiz,
                         size: 20,
-                        color: StudioTheme.colorFilterEq,
+                        color: StudioTheme.colorHardwareAction,
                       ),
                       tooltip: 'Open Side-by-Side Bank Manager',
                       padding: EdgeInsets.zero,
@@ -286,9 +285,9 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     IconButton(
                       key: const Key('export_library_button'),
                       icon: const Icon(
-                        Icons.ios_share,
-                        size: 19,
-                        color: StudioTheme.colorModulation,
+                        Icons.file_upload_outlined,
+                        size: 20,
+                        color: StudioTheme.colorPrimaryAction,
                       ),
                       tooltip: 'Export Library',
                       padding: EdgeInsets.zero,
@@ -310,7 +309,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       icon: const Icon(
                         Icons.file_download_outlined,
                         size: 20,
-                        color: StudioTheme.colorModulation,
+                        color: StudioTheme.colorPrimaryAction,
                       ),
                       tooltip: 'Import Patches (.json, .zptc, .syx)',
                       padding: EdgeInsets.zero,
@@ -330,7 +329,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                         style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: StudioTheme.colorModulation,
+                          color: StudioTheme.colorPrimaryAction,
                         ),
                       ),
                     ),
@@ -363,44 +362,86 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                 ),
               ),
 
-              // Device Family Filter Chips
-              HorizontalMouseScrollView(
-                key: const Key('library_filters_horizontal_scroll'),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                child: Row(
-                  children: [
-                    FilterChip(
-                      label: const Text('All'),
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      selected: selectedFamily == null,
-                      onSelected: (_) => libraryController.setDeviceFilter(null),
+              // Device Family Filter Dropdown
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+                child: InputDecorator(
+                  decoration: InputDecoration(
+                    labelText: 'Device',
+                    labelStyle: const TextStyle(fontSize: 11, color: Colors.grey),
+                    filled: true,
+                    fillColor: StudioTheme.surfaceElevated,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
                     ),
-                    const SizedBox(width: 6),
-                    FilterChip(
-                      label: const Text('MS-60B+'),
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      selected: selectedFamily == DeviceFamily.zoomMs60bPlus,
-                      onSelected: (_) => libraryController.setDeviceFilter(DeviceFamily.zoomMs60bPlus),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: StudioTheme.surfaceBorder),
                     ),
-                    const SizedBox(width: 6),
-                    FilterChip(
-                      label: const Text('B1X FOUR'),
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      selected: selectedFamily == DeviceFamily.zoomB1xFour,
-                      onSelected: (_) => libraryController.setDeviceFilter(DeviceFamily.zoomB1xFour),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: StudioTheme.surfaceBorder),
                     ),
-                    const SizedBox(width: 6),
-                    FilterChip(
-                      label: const Text('Bass Pod Pro'),
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      selected: selectedFamily == DeviceFamily.line6BassPodPro,
-                      onSelected: (_) => libraryController.setDeviceFilter(DeviceFamily.line6BassPodPro),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: StudioTheme.colorPrimaryAction),
                     ),
-                  ],
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<DeviceFamily?>(
+                      key: const Key('library_device_filter_dropdown'),
+                      value: selectedFamily,
+                      isDense: true,
+                      isExpanded: true,
+                      dropdownColor: StudioTheme.surfaceElevated,
+                      style: const TextStyle(fontSize: 12, color: Colors.white),
+                      items: const [
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: null,
+                          child: Text('All Devices'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomMs60bPlus,
+                          child: Text('Zoom MS-60B+'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomMs50gPlus,
+                          child: Text('Zoom MS-50G+'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomMs70cdrPlus,
+                          child: Text('Zoom MS-70CDR+'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomMs200dPlus,
+                          child: Text('Zoom MS-200D+'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomB1xFour,
+                          child: Text('Zoom B1X FOUR'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomB1Four,
+                          child: Text('Zoom B1 FOUR'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomG1xFour,
+                          child: Text('Zoom G1X FOUR'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.zoomG1Four,
+                          child: Text('Zoom G1 FOUR'),
+                        ),
+                        DropdownMenuItem<DeviceFamily?>(
+                          value: DeviceFamily.line6BassPodPro,
+                          child: Text('Line 6 Bass Pod Pro'),
+                        ),
+                      ],
+                      onChanged: (family) => libraryController.setDeviceFilter(family),
+                    ),
+                  ),
                 ),
               ),
 
@@ -423,11 +464,11 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     return Container(
                       decoration: BoxDecoration(
                         color: isHovering
-                            ? StudioTheme.colorModulation.withValues(alpha: 0.08)
+                            ? StudioTheme.colorPrimaryAction.withValues(alpha: 0.08)
                             : Colors.transparent,
                         border: isHovering
                             ? Border.all(
-                                color: StudioTheme.colorModulation,
+                                color: StudioTheme.colorPrimaryAction,
                                 width: 1.5,
                               )
                             : null,
@@ -503,7 +544,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     leadingIcon: const Icon(
                       Icons.clear_all,
                       size: 16,
-                      color: StudioTheme.colorModulation,
+                      color: StudioTheme.colorPrimaryAction,
                     ),
                     onPressed: () => libraryController.clearTags(),
                     child: const Text(
@@ -539,7 +580,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     backgroundColor: StudioTheme.surfaceElevated,
                     side: BorderSide(
                       color: selectedTags.isNotEmpty
-                          ? StudioTheme.colorModulation
+                          ? StudioTheme.colorPrimaryAction
                           : StudioTheme.surfaceBorder,
                     ),
                     padding: const EdgeInsets.symmetric(
@@ -565,7 +606,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                         Icons.label_outline,
                         size: 15,
                         color: selectedTags.isNotEmpty
-                            ? StudioTheme.colorModulation
+                            ? StudioTheme.colorPrimaryAction
                             : Colors.grey,
                       ),
                       const SizedBox(width: 6),
@@ -606,7 +647,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
               icon: const Icon(Icons.close, size: 14),
               label: const Text('Clear tags', style: TextStyle(fontSize: 11)),
               style: TextButton.styleFrom(
-                foregroundColor: StudioTheme.colorModulation,
+                foregroundColor: StudioTheme.colorPrimaryAction,
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 minimumSize: const Size(0, 34),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -621,11 +662,13 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
 
   Widget _buildPatchCard(BuildContext context, Patch patch) {
     final isZoom = patch.deviceFamily.isZoom6E;
-    final deviceColor = isZoom ? StudioTheme.colorDynamics : StudioTheme.colorAmpCab;
+    final deviceColor = isZoom
+        ? StudioTheme.colorActive
+        : StudioTheme.colorDeviceLine6Badge;
 
     final card = Container(
       key: Key('preset_card_${patch.id}'),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: StudioTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(8),
@@ -651,6 +694,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                 ),
               ),
               Container(
+                key: Key('preset_device_badge_${patch.id}'),
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
                   color: deviceColor.withValues(alpha: 0.15),
@@ -698,120 +742,48 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
           ],
           const SizedBox(height: 8),
 
-          // Actions: Compare, Export, Delete, Load
+          // Actions: Write to Slot, Load, Overflow Menu (⋮)
           SizedBox(
             width: double.infinity,
             child: Wrap(
               alignment: WrapAlignment.end,
               crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 4,
-              runSpacing: 4,
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                // Add to Setlist
-                if (widget.setlistController != null)
-                  IconButton(
-                    key: Key('add_to_setlist_${patch.id}_button'),
-                    icon: const Icon(Icons.playlist_add, size: 17, color: StudioTheme.colorDynamics),
-                    tooltip: 'Add to Setlist',
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.all(4),
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    style: IconButton.styleFrom(
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: () => _addToActiveSetlist(context, patch),
-                  ),
-
-                // Compare with Active Editor
-                if (editorController.patch != null)
-                  IconButton(
-                    key: Key('compare_patch_${patch.id}_button'),
-                    icon: const Icon(Icons.compare_arrows, size: 16, color: Colors.grey),
-                    tooltip: 'Compare with Editor',
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.all(4),
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    style: IconButton.styleFrom(
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: () {
-                      PatchDiffDialog.show(
-                        context,
-                        baseLabel: 'Active Editor',
-                        targetLabel: 'Library Preset',
-                        diff: PatchDiff.compute(editorController.patch!, patch),
-                      );
-                    },
-                  ),
-
-                // Save Copy As...
-                IconButton(
-                  key: Key('duplicate_patch_${patch.id}_button'),
-                  icon: const Icon(Icons.copy, size: 16, color: Colors.grey),
-                  tooltip: 'Save Copy As...',
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () => promptAndDuplicateLibraryPatch(
-                    context,
-                    libraryController: libraryController,
-                    source: patch,
-                  ),
-                ),
-
-                // Export JSON / SysEx
-                IconButton(
-                  key: Key('export_patch_${patch.id}_button'),
-                  icon: const Icon(Icons.share, size: 16, color: Colors.grey),
-                  tooltip: 'Export JSON / SysEx',
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () => _exportPatch(context, patch),
-                ),
-
                 // Write to Hardware Slot
-                IconButton(
+                OutlinedButton.icon(
                   key: Key('write_patch_${patch.id}_button'),
-                  icon: const Icon(Icons.save_alt, size: 16, color: StudioTheme.colorFilterEq),
-                  tooltip: 'Write to Hardware Slot',
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  style: IconButton.styleFrom(
+                  icon: const Icon(
+                    Icons.save_alt,
+                    size: 14,
+                    color: StudioTheme.colorHardwareAction,
+                  ),
+                  label: const Text(
+                    'Write to Slot',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: StudioTheme.colorHardwareAction,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: StudioTheme.colorHardwareAction),
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+                    minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   onPressed: () => _writePatchToSlot(context, patch),
-                ),
-
-                // Delete
-                IconButton(
-                  key: Key('delete_patch_${patch.id}_button'),
-                  icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
-                  tooltip: 'Delete Preset',
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () => _confirmDelete(context, patch),
                 ),
 
                 // Load into Editor
                 ElevatedButton(
                   key: Key('load_patch_${patch.id}_button'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: StudioTheme.colorModulation.withValues(alpha: 0.2),
-                    foregroundColor: StudioTheme.colorModulation,
+                    backgroundColor: StudioTheme.colorPrimaryAction.withValues(alpha: 0.2),
+                    foregroundColor: StudioTheme.colorPrimaryAction,
                     elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
@@ -824,15 +796,122 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       actionDescription: 'load "${patch.name}"',
                     );
                     if (!confirmed || !context.mounted) return;
-                    libraryController.loadIntoEditor(patch, editorController);
+                    final switchedFamily = libraryController.loadIntoEditor(
+                      patch,
+                      editorController,
+                    );
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Loaded "${patch.name}" into editor'),
-                        duration: const Duration(seconds: 1),
+                        content: Text(
+                          switchedFamily != null
+                              ? 'Switched device view to ${switchedFamily.displayName}'
+                              : 'Loaded "${patch.name}" into editor',
+                        ),
+                        duration: Duration(seconds: switchedFamily != null ? 2 : 1),
                       ),
                     );
                   },
                   child: const Text('Load', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                ),
+
+                // Overflow Menu (⋮)
+                PopupMenuButton<String>(
+                  key: Key('preset_card_menu_${patch.id}_button'),
+                  tooltip: 'More Preset Actions',
+                  color: StudioTheme.surfaceElevated,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 30),
+                  icon: const Icon(Icons.more_vert, size: 18, color: Colors.grey),
+                  onSelected: (action) {
+                    switch (action) {
+                      case 'add_to_setlist':
+                        _addToActiveSetlist(context, patch);
+                        break;
+                      case 'compare':
+                        if (editorController.patch != null) {
+                          PatchDiffDialog.show(
+                            context,
+                            baseLabel: 'Active Editor',
+                            targetLabel: 'Library Preset',
+                            diff: PatchDiff.compute(editorController.patch!, patch),
+                          );
+                        }
+                        break;
+                      case 'duplicate':
+                        promptAndDuplicateLibraryPatch(
+                          context,
+                          libraryController: libraryController,
+                          source: patch,
+                        );
+                        break;
+                      case 'export':
+                        _exportPatch(context, patch);
+                        break;
+                      case 'delete':
+                        _confirmDelete(context, patch);
+                        break;
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (widget.setlistController != null)
+                      PopupMenuItem<String>(
+                        key: Key('add_to_setlist_${patch.id}_button'),
+                        value: 'add_to_setlist',
+                        child: const Row(
+                          children: [
+                            Icon(Icons.playlist_add, size: 17, color: StudioTheme.colorActive),
+                            SizedBox(width: 10),
+                            Text('Add to Setlist'),
+                          ],
+                        ),
+                      ),
+                    if (editorController.patch != null)
+                      PopupMenuItem<String>(
+                        key: Key('compare_patch_${patch.id}_button'),
+                        value: 'compare',
+                        child: const Row(
+                          children: [
+                            Icon(Icons.compare_arrows, size: 17, color: Colors.grey),
+                            SizedBox(width: 10),
+                            Text('Compare with Editor'),
+                          ],
+                        ),
+                      ),
+                    PopupMenuItem<String>(
+                      key: Key('duplicate_patch_${patch.id}_button'),
+                      value: 'duplicate',
+                      child: const Row(
+                        children: [
+                          Icon(Icons.copy, size: 17, color: Colors.grey),
+                          SizedBox(width: 10),
+                          Text('Duplicate Preset...'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      key: Key('export_patch_${patch.id}_button'),
+                      value: 'export',
+                      child: const Row(
+                        children: [
+                          Icon(Icons.file_upload_outlined, size: 17, color: Colors.grey),
+                          SizedBox(width: 10),
+                          Text('Export...'),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuDivider(),
+                    PopupMenuItem<String>(
+                      key: Key('delete_patch_${patch.id}_button'),
+                      value: 'delete',
+                      child: const Row(
+                        children: [
+                          Icon(Icons.delete_outline, size: 17, color: StudioTheme.colorDestructive),
+                          SizedBox(width: 10),
+                          Text('Delete Preset', style: TextStyle(color: StudioTheme.colorDestructive)),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -939,7 +1018,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
             ),
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+              style: TextButton.styleFrom(foregroundColor: StudioTheme.colorDestructive),
               child: const Text('Delete'),
             ),
           ],

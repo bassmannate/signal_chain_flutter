@@ -1,0 +1,4 @@
+- Reorganized toolbar and editor controls for clearer workflows, with Manage Effects promoted next to Device.
+- Added 0-slot (DRY / EMPTY) Zoom patch editing, consistent semantic colors, and cross-device Load handling.
+- Added an in-app 4-tab User Guide (? button), shared ? Legend in effect dialogs, collapsible Technical Details, and docs/USER_GUIDE.md.
+

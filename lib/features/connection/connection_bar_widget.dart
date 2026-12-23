@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../../core/midi/midi_port_descriptor.dart';
 import '../../models/device_family.dart';
+import '../../protocols/catalogs/effect_catalog.dart';
 import '../about/about_diagnostics_dialog.dart';
+import '../editor/custom_effects_dialog.dart';
 import '../editor/patch_editor_controller.dart';
 import '../editor/unsaved_changes_dialog.dart';
+import '../help/user_guide_dialog.dart';
 import '../library/patch_library_controller.dart';
 import '../setlist/setlist_controller.dart';
 import '../theme/studio_theme.dart';
@@ -38,6 +41,7 @@ class ConnectionBarWidget extends StatelessWidget {
       listenable: Listenable.merge([
         connectionController,
         editorController,
+        EffectCatalogRegistry.catalogRevision,
         ?setlistController,
       ]),
       builder: (context, _) {
@@ -90,6 +94,19 @@ class ConnectionBarWidget extends StatelessWidget {
                     onPressed: onToggleLibrary,
                   )
                 : null;
+
+            final helpButton = IconButton(
+              key: const Key('help_guide_button'),
+              icon: const Icon(Icons.help_outline, size: 20),
+              tooltip: 'User Guide & Legends',
+              style: compactIconStyle,
+              constraints: BoxConstraints(
+                minWidth: isCompact ? 30 : 36,
+                minHeight: isCompact ? 30 : 36,
+              ),
+              padding: EdgeInsets.zero,
+              onPressed: () => UserGuideDialog.show(context),
+            );
 
             final aboutButton = IconButton(
               key: const Key('about_diagnostics_button'),
@@ -200,39 +217,139 @@ class ConnectionBarWidget extends StatelessWidget {
               ],
             );
 
+            final customCount =
+                EffectCatalogRegistry.customEffectCountForFamily(
+                  connectionController.activeFamily,
+                );
+
+            final manageEffectsButton =
+                connectionController.activeFamily.isZoom6E
+                ? Tooltip(
+                    message:
+                        'Manage Onboard, Custom (.ZD2), and Handy Guitar Lab Effects',
+                    child: OutlinedButton(
+                      key: const Key('palette_custom_effects_button'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: StudioTheme.colorHardwareAction,
+                        backgroundColor: customCount > 0
+                            ? StudioTheme.colorHardwareAction.withValues(alpha: 0.14)
+                            : null,
+                        side: BorderSide(
+                          color: customCount > 0
+                              ? StudioTheme.colorHardwareAction
+                              : StudioTheme.colorHardwareAction.withValues(alpha: 0.65),
+                        ),
+                        padding: isCompact
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 5,
+                              )
+                            : const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: isCompact
+                            ? VisualDensity.compact
+                            : VisualDensity.standard,
+                      ),
+                      onPressed: () => CustomEffectsDialog.show(
+                        context: context,
+                        editorController: editorController,
+                        backupRepository:
+                            connectionController.flstBackupRepository,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.extension,
+                            size: 15,
+                            color: StudioTheme.colorHardwareAction,
+                          ),
+                          const SizedBox(width: 5),
+                          const Text(
+                            'Manage Effects',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: StudioTheme.colorHardwareAction,
+                            ),
+                          ),
+                          if (customCount > 0) ...[
+                            const SizedBox(width: 5),
+                            Container(
+                              key: const Key('palette_custom_effects_count'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: StudioTheme.colorHardwareAction,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '$customCount',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.black,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  )
+                : null;
+
             final tunerButton = Tooltip(
               message: connectionController.isTunerActive
                   ? 'Tuner ON (Tap to Exit)'
                   : 'Toggle Hardware Tuner',
-              child: Ink(
-                decoration: BoxDecoration(
+              child: OutlinedButton.icon(
+                key: const Key('toolbar_tuner_toggle_button'),
+                icon: Icon(
+                  Icons.graphic_eq,
+                  size: isCompact ? 15 : 16,
                   color: connectionController.isTunerActive
-                      ? Colors.amberAccent.withValues(alpha: 0.22)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
+                      ? StudioTheme.colorWarning
+                      : StudioTheme.colorNeutralText,
+                ),
+                label: Text(
+                  'Tuner',
+                  style: TextStyle(
+                    fontSize: isCompact ? 11 : 12,
+                    fontWeight: FontWeight.w600,
                     color: connectionController.isTunerActive
-                        ? Colors.amberAccent
+                        ? StudioTheme.colorWarning
+                        : StudioTheme.colorNeutralText,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: connectionController.isTunerActive
+                      ? StudioTheme.colorWarning
+                      : StudioTheme.colorNeutralText,
+                  backgroundColor: connectionController.isTunerActive
+                      ? StudioTheme.colorWarning.withValues(alpha: 0.22)
+                      : Colors.transparent,
+                  side: BorderSide(
+                    color: connectionController.isTunerActive
+                        ? StudioTheme.colorWarning
                         : StudioTheme.surfaceBorder,
                   ),
+                  padding: isCompact
+                      ? const EdgeInsets.symmetric(horizontal: 7, vertical: 5)
+                      : const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: isCompact
+                      ? VisualDensity.compact
+                      : VisualDensity.standard,
                 ),
-                child: IconButton(
-                  key: const Key('toolbar_tuner_toggle_button'),
-                  icon: Icon(
-                    Icons.graphic_eq,
-                    size: 18,
-                    color: connectionController.isTunerActive
-                        ? Colors.amberAccent
-                        : Colors.white70,
-                  ),
-                  style: compactIconStyle,
-                  constraints: BoxConstraints(
-                    minWidth: isCompact ? 30 : 34,
-                    minHeight: isCompact ? 30 : 34,
-                  ),
-                  padding: EdgeInsets.zero,
-                  onPressed: () => connectionController.toggleTuner(),
-                ),
+                onPressed: () => connectionController.toggleTuner(),
               ),
             );
 
@@ -245,65 +362,9 @@ class ConnectionBarWidget extends StatelessWidget {
                 ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
                 : const EdgeInsets.symmetric(horizontal: 10, vertical: 6);
             final actionItems = <Widget>[
+              ?manageEffectsButton,
               ?effectScanPill,
-              if (editorController.isDirty)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: StudioTheme.colorDirty.withValues(alpha: 0.15),
-                    border: Border.all(color: StudioTheme.colorDirty, width: 1),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.edit, size: 12, color: StudioTheme.colorDirty),
-                      SizedBox(width: 4),
-                      Text(
-                        'UNSAVED',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: StudioTheme.colorDirty,
-                          letterSpacing: 0.8,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-              // New Patch Button
-              OutlinedButton.icon(
-                key: const Key('new_patch_button'),
-                icon: const Icon(Icons.note_add_outlined, size: 16),
-                label: const Text('New'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: StudioTheme.colorFilterEq,
-                  side: const BorderSide(color: StudioTheme.colorFilterEq),
-                  padding: buttonPadding,
-                  visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
-                ),
-                onPressed: () => _createNewPatch(context),
-              ),
-
-              // Save to Library Button
-              OutlinedButton.icon(
-                key: const Key('save_to_library_button'),
-                icon: const Icon(Icons.bookmark_add, size: 16),
-                label: const Text('Save to Library'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: StudioTheme.colorModulation,
-                  side: const BorderSide(color: StudioTheme.colorModulation),
-                  padding: buttonPadding,
-                  visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
-                ),
-                onPressed: editorController.patch != null
-                    ? () => _saveCurrentToLibrary(context)
-                    : null,
-              ),
-
-              if (!isCompact) tunerButton,
-
+              tunerButton,
               if (setlistController != null)
                 OutlinedButton.icon(
                   key: const Key('toggle_performance_mode_button'),
@@ -319,13 +380,15 @@ class ConnectionBarWidget extends StatelessWidget {
                         : 'Stage Mode',
                   ),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: StudioTheme.colorDynamics,
+                    foregroundColor: StudioTheme.colorActive,
                     backgroundColor: setlistController!.isPerformanceModeActive
-                        ? StudioTheme.colorDynamics.withValues(alpha: 0.16)
+                        ? StudioTheme.colorActive.withValues(alpha: 0.16)
                         : null,
-                    side: const BorderSide(color: StudioTheme.colorDynamics),
+                    side: const BorderSide(color: StudioTheme.colorActive),
                     padding: buttonPadding,
-                    visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
+                    visualDensity: isCompact
+                        ? VisualDensity.compact
+                        : VisualDensity.standard,
                   ),
                   onPressed: () {
                     if (onTogglePerformanceMode != null) {
@@ -365,7 +428,7 @@ class ConnectionBarWidget extends StatelessWidget {
                               ),
                             ),
                             refreshButton,
-                            tunerButton,
+                            helpButton,
                             aboutButton,
                             ?libraryButton,
                           ],
@@ -387,7 +450,7 @@ class ConnectionBarWidget extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Wrap(
-                            spacing: 12,
+                            spacing: 8,
                             runSpacing: 6,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
@@ -395,17 +458,22 @@ class ConnectionBarWidget extends StatelessWidget {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   _buildStatusBadge(isConnected),
-                                  const SizedBox(width: 10),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 220),
-                                    child: _buildPortDropdown(
-                                      context,
-                                      selectedPort,
-                                      availablePorts,
-                                      expandDropdown: availablePorts.isNotEmpty,
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 200,
+                                      ),
+                                      child: _buildPortDropdown(
+                                        context,
+                                        selectedPort,
+                                        availablePorts,
+                                        expandDropdown:
+                                            availablePorts.isNotEmpty,
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(width: 4),
+                                  const SizedBox(width: 2),
                                   refreshButton,
                                 ],
                               ),
@@ -414,10 +482,11 @@ class ConnectionBarWidget extends StatelessWidget {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 2),
+                        helpButton,
                         aboutButton,
                         if (libraryButton != null) ...[
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 2),
                           libraryButton,
                         ],
                       ],
@@ -442,9 +511,9 @@ class ConnectionBarWidget extends StatelessWidget {
           key: const Key('effect_scan_status_pill'),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: StudioTheme.colorCustom.withValues(alpha: 0.14),
+            color: StudioTheme.colorHardwareAction.withValues(alpha: 0.14),
             border: Border.all(
-              color: StudioTheme.colorCustom.withValues(alpha: 0.7),
+              color: StudioTheme.colorHardwareAction.withValues(alpha: 0.7),
               width: 1,
             ),
             borderRadius: BorderRadius.circular(12),
@@ -457,7 +526,7 @@ class ConnectionBarWidget extends StatelessWidget {
                 height: 10,
                 child: CircularProgressIndicator(
                   strokeWidth: 1.6,
-                  color: StudioTheme.colorCustom,
+                  color: StudioTheme.colorHardwareAction,
                 ),
               ),
               const SizedBox(width: 6),
@@ -470,7 +539,7 @@ class ConnectionBarWidget extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w600,
-                    color: StudioTheme.colorCustom,
+                    color: StudioTheme.colorHardwareAction,
                   ),
                 ),
               ),
@@ -504,9 +573,9 @@ class ConnectionBarWidget extends StatelessWidget {
         key: const Key('onboard_effects_summary_pill'),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
-          color: StudioTheme.colorCustom.withValues(alpha: 0.12),
+          color: StudioTheme.colorHardwareAction.withValues(alpha: 0.12),
           border: Border.all(
-            color: StudioTheme.colorCustom.withValues(alpha: 0.6),
+            color: StudioTheme.colorHardwareAction.withValues(alpha: 0.6),
             width: 1,
           ),
           borderRadius: BorderRadius.circular(12),
@@ -517,7 +586,7 @@ class ConnectionBarWidget extends StatelessWidget {
             const Icon(
               Icons.extension,
               size: 11,
-              color: StudioTheme.colorCustom,
+              color: StudioTheme.colorHardwareAction,
             ),
             const SizedBox(width: 4),
             Text(
@@ -525,7 +594,7 @@ class ConnectionBarWidget extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w600,
-                color: StudioTheme.colorCustom,
+                color: StudioTheme.colorHardwareAction,
               ),
             ),
           ],
@@ -649,47 +718,5 @@ class ConnectionBarWidget extends StatelessWidget {
       if (!confirmed || !context.mounted) return;
     }
     setlist.togglePerformanceMode();
-  }
-
-  Future<void> _createNewPatch(BuildContext context) async {
-    if (editorController.isDirty) {
-      final confirmed = await confirmDiscardOrSaveUnsavedChanges(
-        context: context,
-        editorController: editorController,
-        libraryController: libraryController,
-        connectionController: connectionController,
-        actionDescription: 'create a new patch',
-      );
-      if (!confirmed || !context.mounted) return;
-    }
-    editorController.createNewPatch();
-  }
-
-  Future<void> _saveCurrentToLibrary(BuildContext context) async {
-    final current = editorController.patch;
-    if (current == null) return;
-
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await libraryController.savePatch(current);
-      editorController.markSaved();
-      if (context.mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text('Saved "${current.name}" to library'),
-            backgroundColor: StudioTheme.colorConnected,
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text('Failed to save to library: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
-        );
-      }
-    }
   }
 }
