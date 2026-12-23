@@ -271,7 +271,7 @@ class PatchEditorController extends ChangeNotifier {
   /// True if slots can be removed from the current patch.
   bool get canRemoveEffectSlot =>
       _patch != null &&
-      _patch!.slots.length > 1 &&
+      _patch!.slots.isNotEmpty &&
       connectionController.activeFamily.isZoom6E;
 
   /// True if slots can be reordered in the signal chain for this device family.
@@ -1579,13 +1579,9 @@ class PatchEditorController extends ChangeNotifier {
   bool removeEffectSlot(int slotIndex) {
     final current = _patch;
     if (current == null ||
+        !connectionController.activeFamily.isZoom6E ||
         slotIndex < 0 ||
         slotIndex >= current.slots.length) {
-      return false;
-    }
-
-    // Require at least 1 slot remaining
-    if (current.slots.length <= 1) {
       return false;
     }
 
@@ -1601,8 +1597,10 @@ class PatchEditorController extends ChangeNotifier {
       newSlots[i] = newSlots[i].copyWith(slotIndex: i);
     }
 
-    // Safely adjust selectedSlotIndex
-    if (_selectedSlotIndex >= newSlots.length) {
+    // Safely adjust selectedSlotIndex (clamp to 0 when chain becomes empty)
+    if (newSlots.isEmpty) {
+      _selectedSlotIndex = 0;
+    } else if (_selectedSlotIndex >= newSlots.length) {
       _selectedSlotIndex = newSlots.length - 1;
     } else if (_selectedSlotIndex > slotIndex) {
       _selectedSlotIndex--;

@@ -113,6 +113,30 @@ class SignalChainStripWidget extends StatelessWidget {
                                   color: Colors.grey,
                                 ),
                               ),
+                              if (patch.slots.isEmpty)
+                                Container(
+                                  key: const Key('signal_chain_empty_badge'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: StudioTheme.surfaceElevated,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: StudioTheme.surfaceBorder,
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    'DRY / EMPTY',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.6,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
+                                ),
                               const Text(
                                 '• OUT ← IN',
                                 style: TextStyle(

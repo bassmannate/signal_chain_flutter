@@ -40,7 +40,11 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
         final selectedIndex = widget.controller.selectedSlotIndex;
         final slot = widget.controller.selectedSlot;
         if (slot == null) {
+          final isEmptyPatch = patch != null && patch.slots.isEmpty;
           return Container(
+            key: isEmptyPatch
+                ? const Key('slot_inspector_empty_patch_state')
+                : null,
             padding: const EdgeInsets.all(24),
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -48,9 +52,38 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: StudioTheme.surfaceBorder),
             ),
-            child: const Text(
-              'Select an effect slot above to inspect and edit parameters',
-              style: TextStyle(color: Colors.grey, fontSize: 14),
+            child: SingleChildScrollView(
+              child: isEmptyPatch
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.graphic_eq,
+                          size: 32,
+                          color: Colors.grey.shade600,
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Empty Patch (Dry Signal)',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'No effects in this signal chain yet. Add an effect from the Effects Palette or click + Add Effect above.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey, fontSize: 12.5),
+                        ),
+                      ],
+                    )
+                  : const Text(
+                      'Select an effect slot above to inspect and edit parameters',
+                      style: TextStyle(color: Colors.grey, fontSize: 14),
+                    ),
             ),
           );
         }
