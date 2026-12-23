@@ -30,6 +30,7 @@ class StudioTheme {
   static const Color colorActive = Color(0xFF00E676); // Active / Enabled / Stage Mode / Slot ON
   static const Color colorPrimaryAction = Color(0xFF38BDF8); // Cool studio blue: Save, Load, Import/Export, active tabs, focus
   static const Color colorHardwareAction = Color(0xFF818CF8); // Indigo/periwinkle: Write to Pedal/Slot, Bank Manager, HW Bank, Manage Effects
+  static const Color colorDeviceLine6Badge = Color(0xFFC490D1); // Muted orchid/violet: Line 6 device badge, distinct from indigo hardware actions
   static const Color colorWarning = Color(0xFFFFAB00); // Amber: UNSAVED, MISSING, mismatch banner, ZEM rc/prc, active Tuner
   static const Color colorDirty = colorWarning; // Legacy alias for warning/dirty amber
   static const Color colorNeutralText = Color(0xFFCBD5E1); // Neutral utility button text/icons

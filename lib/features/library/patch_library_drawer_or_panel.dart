@@ -662,7 +662,9 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
 
   Widget _buildPatchCard(BuildContext context, Patch patch) {
     final isZoom = patch.deviceFamily.isZoom6E;
-    final deviceColor = isZoom ? StudioTheme.colorActive : StudioTheme.colorHardwareAction;
+    final deviceColor = isZoom
+        ? StudioTheme.colorActive
+        : StudioTheme.colorDeviceLine6Badge;
 
     final card = Container(
       key: Key('preset_card_${patch.id}'),
@@ -692,6 +694,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                 ),
               ),
               Container(
+                key: Key('preset_device_badge_${patch.id}'),
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
                   color: deviceColor.withValues(alpha: 0.15),

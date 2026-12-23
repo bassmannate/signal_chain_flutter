@@ -7,6 +7,7 @@ import '../about/about_diagnostics_dialog.dart';
 import '../editor/custom_effects_dialog.dart';
 import '../editor/patch_editor_controller.dart';
 import '../editor/unsaved_changes_dialog.dart';
+import '../help/user_guide_dialog.dart';
 import '../library/patch_library_controller.dart';
 import '../setlist/setlist_controller.dart';
 import '../theme/studio_theme.dart';
@@ -93,6 +94,19 @@ class ConnectionBarWidget extends StatelessWidget {
                     onPressed: onToggleLibrary,
                   )
                 : null;
+
+            final helpButton = IconButton(
+              key: const Key('help_guide_button'),
+              icon: const Icon(Icons.help_outline, size: 20),
+              tooltip: 'User Guide & Legends',
+              style: compactIconStyle,
+              constraints: BoxConstraints(
+                minWidth: isCompact ? 30 : 36,
+                minHeight: isCompact ? 30 : 36,
+              ),
+              padding: EdgeInsets.zero,
+              onPressed: () => UserGuideDialog.show(context),
+            );
 
             final aboutButton = IconButton(
               key: const Key('about_diagnostics_button'),
@@ -414,6 +428,7 @@ class ConnectionBarWidget extends StatelessWidget {
                               ),
                             ),
                             refreshButton,
+                            helpButton,
                             aboutButton,
                             ?libraryButton,
                           ],
@@ -435,7 +450,7 @@ class ConnectionBarWidget extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Wrap(
-                            spacing: 12,
+                            spacing: 8,
                             runSpacing: 6,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
@@ -443,17 +458,22 @@ class ConnectionBarWidget extends StatelessWidget {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   _buildStatusBadge(isConnected),
-                                  const SizedBox(width: 10),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 220),
-                                    child: _buildPortDropdown(
-                                      context,
-                                      selectedPort,
-                                      availablePorts,
-                                      expandDropdown: availablePorts.isNotEmpty,
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 200,
+                                      ),
+                                      child: _buildPortDropdown(
+                                        context,
+                                        selectedPort,
+                                        availablePorts,
+                                        expandDropdown:
+                                            availablePorts.isNotEmpty,
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(width: 4),
+                                  const SizedBox(width: 2),
                                   refreshButton,
                                 ],
                               ),
@@ -462,10 +482,11 @@ class ConnectionBarWidget extends StatelessWidget {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 2),
+                        helpButton,
                         aboutButton,
                         if (libraryButton != null) ...[
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 2),
                           libraryButton,
                         ],
                       ],

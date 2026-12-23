@@ -19,6 +19,7 @@ import '../../protocols/catalogs/effect_catalog.dart';
 import '../../protocols/zoom_file_transfer_service.dart';
 import '../../protocols/zoom_onboard_effect_manager.dart';
 import '../connection/device_connection_controller.dart';
+import '../help/zem_legend_content.dart';
 import '../theme/horizontal_mouse_scroll_view.dart';
 import '../theme/studio_theme.dart';
 import 'hgl_archive_browser_dialog.dart';
@@ -2086,6 +2087,46 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
               ),
             ),
           ),
+          const SizedBox(width: 6),
+          if (isCompact)
+            IconButton(
+              key: const Key('custom_effects_legend_button'),
+              icon: const Icon(
+                Icons.help_outline,
+                size: 18,
+                color: StudioTheme.colorPrimaryAction,
+              ),
+              tooltip: 'Custom Effects & ZEM Legend',
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: () => showZemLegendDialog(context),
+            )
+          else
+            Tooltip(
+              message: 'Open Custom Effects & ZEM Legend',
+              child: OutlinedButton.icon(
+                key: const Key('custom_effects_legend_button'),
+                icon: const Icon(Icons.help_outline, size: 14),
+                label: const Text('Legend'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: StudioTheme.colorPrimaryAction,
+                  side: BorderSide(
+                    color: StudioTheme.colorPrimaryAction.withValues(alpha: 0.65),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onPressed: () => showZemLegendDialog(context),
+              ),
+            ),
         ],
       ),
       content: SizedBox(
@@ -2660,9 +2701,13 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
                   ? null
                   : () => _toggleFilePicker(forPedalInstall: true),
             ),
-            Text(
-              '${rows.length} shown',
-              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            Tooltip(
+              message:
+                  'FLST_SEQ.ZT2 = pedal effect index • .ZD2 = effect module • .ZIC = LCD icon',
+              child: Text(
+                'FLST_SEQ.ZT2 • ${rows.length} shown',
+                style: const TextStyle(fontSize: 10.5, color: Colors.grey),
+              ),
             ),
           ],
         ),
@@ -2944,6 +2989,15 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 4),
+          child: Text(
+            '.ZD2 = effect module • .ZIC = LCD icon • Tap ? Legend for ZEM badges',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 10.5, color: Colors.white60),
+          ),
+        ),
         // Action Row
         Wrap(
           spacing: 8,
@@ -3193,8 +3247,8 @@ class _CustomEffectsDialogState extends State<CustomEffectsDialog> {
           children: [
             const Expanded(
               child: Text(
-                'Automatic local backups taken before every pedal write or deletion.',
-                style: TextStyle(fontSize: 11.5, color: Colors.white70),
+                'Automatic local backups of the pedal effect index (FLST_SEQ.ZT2), .ZD2 modules, and .ZIC icons taken before every write or removal. Factory resets do not restore deleted stock effects.',
+                style: TextStyle(fontSize: 11, color: Colors.white70, height: 1.3),
               ),
             ),
             IconButton(

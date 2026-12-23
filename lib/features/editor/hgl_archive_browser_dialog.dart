@@ -16,6 +16,7 @@ import '../../protocols/catalogs/effect_catalog.dart';
 import '../../protocols/zoom_file_transfer_service.dart';
 import '../../protocols/zoom_onboard_effect_manager.dart';
 import '../connection/device_connection_controller.dart';
+import '../help/zem_legend_content.dart';
 import '../theme/studio_theme.dart';
 import 'patch_editor_controller.dart';
 import 'zem_compatibility_ui.dart';
@@ -1028,6 +1029,46 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
                 style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ),
+          if (isCompact)
+            IconButton(
+              key: const Key('hgl_legend_button'),
+              icon: const Icon(
+                Icons.help_outline,
+                size: 18,
+                color: StudioTheme.colorPrimaryAction,
+              ),
+              tooltip: 'Custom Effects & ZEM Legend',
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: () => showZemLegendDialog(context),
+            )
+          else
+            Tooltip(
+              message: 'Open Custom Effects & ZEM Legend',
+              child: OutlinedButton.icon(
+                key: const Key('hgl_legend_button'),
+                icon: const Icon(Icons.help_outline, size: 14),
+                label: const Text('Legend'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: StudioTheme.colorPrimaryAction,
+                  side: BorderSide(
+                    color: StudioTheme.colorPrimaryAction.withValues(alpha: 0.65),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onPressed: () => showZemLegendDialog(context),
+              ),
+            ),
+          const SizedBox(width: 4),
           IconButton(
             key: const Key('hgl_refresh_catalog_button'),
             icon: _isLoadingCatalog
@@ -1058,6 +1099,15 @@ class _HglArchiveBrowserDialogState extends State<HglArchiveBrowserDialog> {
             children: [
               // 1. Pedal Model Selector
               _buildTargetSelector(),
+              const Padding(
+                padding: EdgeInsets.only(top: 3),
+                child: Text(
+                  '.ZD2 = effect module • .ZIC = LCD icon • See ? Legend for ZEM badges',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10, color: Colors.white60),
+                ),
+              ),
               if (_selectedTarget == HglArchiveTarget.ms80irPlus) ...[
                 const SizedBox(height: 6),
                 _buildMs80IrHelperNote(),

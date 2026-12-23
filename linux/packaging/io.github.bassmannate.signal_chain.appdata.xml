@@ -33,6 +33,17 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.7.0" date="2026-12-22">
+      <description>
+        <p>UI clarity rebalance, grouped controls, empty 0-slot Zoom patch editing, consistent semantic color tokens, cross-device Load handling, and in-app User Guide &amp; ZEM legends.</p>
+        <ul>
+          <li>Reorganized top bar and patch metadata header with Manage Effects promoted next to Device and grouped New/Save/Save Copy As/Write to Pedal actions</li>
+          <li>Empty 0-slot (DRY / EMPTY) Zoom patch editing and responsive 3:2 editor/palette split with 9-model Preset Library filter</li>
+          <li>Consistent semantic UI colors, offline auto-switch vs connected mismatch banner on Load, and distinct Write to Pedal contrast</li>
+          <li>Built-in 4-tab User Guide (? button), shared ? Legend in effect dialogs, collapsible Technical Details, and docs/USER_GUIDE.md</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.0" date="2026-12-11">
       <description>
         <p>ZEM Effects .ZD2 offline database integration, cross-pedal 0x0C header patching, O/A Effect ID collision auto-resolution, per-pedal Types ZD2 categories, and compatibility/priority guardrails.</p>

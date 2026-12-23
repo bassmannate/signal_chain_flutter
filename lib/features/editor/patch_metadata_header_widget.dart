@@ -155,11 +155,15 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: Listenable.merge([
+        widget.controller,
+        widget.controller.connectionController,
+      ]),
       builder: (context, _) {
         final patch = widget.controller.patch;
         if (patch == null) return const SizedBox.shrink();
 
+        final isConnected = widget.controller.connectionController.isConnected;
         final maxLen = widget.controller.connectionController.activeFamily.maxNameLength;
         final currentTempo = patch.tempo;
 
@@ -379,30 +383,63 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                         margin: const EdgeInsets.symmetric(horizontal: 2),
                         color: StudioTheme.surfaceBorder,
                       ),
-                      OutlinedButton.icon(
-                        key: const Key('write_to_hardware_slot_button'),
-                        icon: const Icon(
-                          Icons.save_alt,
-                          size: 14,
-                          color: StudioTheme.colorHardwareAction,
-                        ),
-                        label: const Text(
-                          'Write to Pedal...',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: StudioTheme.colorHardwareAction,
-                          ),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: StudioTheme.colorHardwareAction),
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                          minimumSize: Size.zero,
-                          visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                        ),
-                        onPressed: () => _showWriteToSlotDialog(context),
+                      Builder(
+                        builder: (_) {
+                          final writeFgColor = isConnected
+                              ? const Color(0xFFC7D2FE)
+                              : const Color(0xFF9EA8F5);
+                          final writeBgColor = StudioTheme.colorHardwareAction
+                              .withValues(alpha: isConnected ? 0.20 : 0.06);
+                          final writeBorderColor = isConnected
+                              ? StudioTheme.colorHardwareAction
+                              : StudioTheme.colorHardwareAction.withValues(
+                                  alpha: 0.65,
+                                );
+                          return Tooltip(
+                            message: isConnected
+                                ? 'Write active patch to a pedal memory slot'
+                                : 'Write to Pedal (connect a pedal to save to hardware)',
+                            child: OutlinedButton.icon(
+                              key: const Key('write_to_hardware_slot_button'),
+                              icon: Icon(
+                                Icons.save_alt,
+                                size: 14,
+                                color: writeFgColor,
+                              ),
+                              label: Text(
+                                'Write to Pedal...',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: isConnected
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: writeFgColor,
+                                ),
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: writeFgColor,
+                                backgroundColor: writeBgColor,
+                                side: BorderSide(
+                                  color: writeBorderColor,
+                                  width: isConnected ? 1.25 : 1.0,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 6,
+                                ),
+                                minimumSize: Size.zero,
+                                visualDensity: isCompact
+                                    ? VisualDensity.compact
+                                    : VisualDensity.standard,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                              ),
+                              onPressed: () => _showWriteToSlotDialog(context),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),

@@ -2003,6 +2003,18 @@ void main() {
           ),
           findsOneWidget,
         );
+        // Expand collapsible Technical Details to verify raw 0x0C hex preview
+        final techDetailsTile = find.byKey(
+          const Key('install_technical_details_tile'),
+        );
+        expect(techDetailsTile, findsOneWidget);
+        expect(
+          find.byKey(const Key('install_patch_0xc_preview')),
+          findsNothing,
+        );
+        await tester.ensureVisible(techDetailsTile);
+        await tester.tap(techDetailsTile);
+        await tester.pumpAndSettle();
         expect(
           find.descendant(
             of: find.byKey(const Key('install_patch_0xc_preview')),

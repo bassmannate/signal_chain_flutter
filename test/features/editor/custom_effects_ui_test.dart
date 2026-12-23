@@ -2799,6 +2799,19 @@ void main() {
           ),
           findsOneWidget,
         );
+        // Raw hex patch details are tucked inside the collapsible Technical Details tile
+        final techDetailsTile = find.byKey(
+          const Key('install_technical_details_tile'),
+        );
+        expect(techDetailsTile, findsOneWidget);
+        expect(
+          find.byKey(const Key('install_patch_0xc_preview')),
+          findsNothing,
+        );
+        await tester.ensureVisible(techDetailsTile);
+        await tester.tap(techDetailsTile);
+        await tester.pumpAndSettle();
+
         expect(
           find.descendant(
             of: find.byKey(const Key('install_patch_0xc_preview')),

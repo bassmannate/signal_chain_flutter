@@ -10,6 +10,7 @@ import '../../core/zd2/zem_effect_database.dart';
 import '../../models/device_family.dart';
 import '../../protocols/zoom_file_transfer_service.dart';
 import '../../protocols/zoom_onboard_effect_manager.dart';
+import '../help/zem_legend_content.dart';
 import '../theme/studio_theme.dart';
 
 /// Presentation styling and copy helpers for [ZemCompatibilityFlag].
@@ -483,19 +484,31 @@ Future<Zd2InstallConfirmationResult?> showZd2InstallConfirmationDialog({
               borderRadius: BorderRadius.circular(12),
               side: const BorderSide(color: StudioTheme.surfaceBorder),
             ),
-            title: const Row(
+            title: Row(
               children: [
-                Icon(
+                const Icon(
                   Icons.system_update_alt,
                   size: 18,
                   color: StudioTheme.colorHardwareAction,
                 ),
-                SizedBox(width: 8),
-                Expanded(
+                const SizedBox(width: 8),
+                const Expanded(
                   child: Text(
                     'Install Effect to Pedal',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                   ),
+                ),
+                IconButton(
+                  key: const Key('install_confirm_legend_button'),
+                  icon: const Icon(
+                    Icons.help_outline,
+                    size: 18,
+                    color: StudioTheme.colorPrimaryAction,
+                  ),
+                  tooltip: 'Custom Effects & ZEM Legend',
+                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => showZemLegendDialog(dialogContext),
                 ),
               ],
             ),
@@ -582,6 +595,17 @@ Future<Zd2InstallConfirmationResult?> showZd2InstallConfirmationDialog({
                               height: 1.25,
                             ),
                           ),
+                          if (plan.priority != null) ...[
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Priority (0–255): lower numbers are preferred; 255 means unavailable.',
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: Colors.white54,
+                                height: 1.2,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -710,13 +734,9 @@ Future<Zd2InstallConfirmationResult?> showZd2InstallConfirmationDialog({
                                 color: Colors.white,
                               ),
                             ),
-                            subtitle: Text(
-                              'Remaps 0x5F group byte '
-                              '(${ZoomDeviceCategory.formatGroupByte(baselinePlanWithRemap.originalGroupByte)} → '
-                              '${ZoomDeviceCategory.formatGroupByte(baselinePlanWithRemap.targetGroupByte)}'
-                              '${baselinePlanWithRemap.groupResolvedFromZem ? ' via ZEM Types ZD2' : ''}) '
-                              '& CRC32 in memory. Local file stays untouched.',
-                              style: const TextStyle(
+                            subtitle: const Text(
+                              'Places this effect in your pedal\'s native category menu in memory. Your local .ZD2 file stays untouched.',
+                              style: TextStyle(
                                 fontSize: 10,
                                 color: Colors.white70,
                               ),
@@ -1034,6 +1054,21 @@ Widget _buildBinaryPatchPreviewCard({
     indexModeText = plan.formattedTargetEffectId;
   }
 
+  final String summaryLine;
+  if (plan.patchesTargetMask0xC) {
+    summaryLine =
+        'Adapts effect header for $pedalLabel and places it in $targetCategoryName in memory. Your local .ZD2 file stays untouched.';
+  } else if (plan.willPatchGroupByte) {
+    summaryLine =
+        'Places this effect in your pedal\'s native $targetCategoryName menu in memory. Your local .ZD2 file stays untouched.';
+  } else if (plan.willPatchEffectId) {
+    summaryLine =
+        'Updates Effect ID in memory to match $pedalLabel without modifying your local .ZD2 file.';
+  } else {
+    summaryLine =
+        'Ready for $pedalLabel with no header modifications required.';
+  }
+
   return Container(
     key: const Key('install_binary_patch_preview'),
     padding: const EdgeInsets.all(9),
@@ -1059,10 +1094,12 @@ Widget _buildBinaryPatchPreviewCard({
                   : Colors.white60,
             ),
             const SizedBox(width: 6),
-            const Expanded(
+            Expanded(
               child: Text(
-                'In-Memory .ZD2 Header Patch Preview',
-                style: TextStyle(
+                plan.requiresAnyPatch
+                    ? 'Automatic Pedal Adaptations'
+                    : 'Effect ID & Compatibility',
+                style: const TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.bold,
                   color: Colors.white,
@@ -1070,10 +1107,9 @@ Widget _buildBinaryPatchPreviewCard({
               ),
             ),
             Text(
-              plan.requiresAnyPatch ? 'CRC32 recomputed' : 'No patch needed',
+              plan.requiresAnyPatch ? 'In memory only' : 'No patch needed',
               style: TextStyle(
                 fontSize: 9.5,
-                fontFamily: 'monospace',
                 color: plan.requiresAnyPatch
                     ? StudioTheme.colorPrimaryAction
                     : Colors.white54,
@@ -1081,51 +1117,16 @@ Widget _buildBinaryPatchPreviewCard({
             ),
           ],
         ),
-        const SizedBox(height: 6),
-
-        // 0x0C Target Mask patch
-        if (plan.patchesTargetMask0xC)
-          Padding(
-            key: const Key('install_patch_0xc_preview'),
-            padding: const EdgeInsets.only(bottom: 4),
-            child: _PatchPreviewLine(
-              offsetLabel: '0x0C Mask',
-              value: '$orig0xC → $target0xC',
-              valueColor: StudioTheme.colorDirty,
-            ),
-          ),
-
-        // 0x5F Category placement
-        Padding(
-          key: const Key('install_patch_0x5f_preview'),
-          padding: const EdgeInsets.only(bottom: 4),
-          child: _PatchPreviewLine(
-            offsetLabel: '0x5F Category',
-            value: plan.willPatchGroupByte
-                ? '$origGroupHex → $targetGroupHex ($targetCategoryName)'
-                    '${plan.groupResolvedFromZem ? ' • ZEM Types ZD2' : ''}'
-                : '$targetGroupHex ($targetCategoryName)'
-                    '${plan.groupResolvedFromZem ? ' • ZEM Types ZD2' : ''}',
-            valueColor: plan.willPatchGroupByte
-                ? StudioTheme.colorConnected
-                : Colors.white70,
+        const SizedBox(height: 5),
+        Text(
+          summaryLine,
+          style: const TextStyle(
+            fontSize: 10.5,
+            color: Colors.white70,
+            height: 1.3,
           ),
         ),
-
-        // 0x60 Effect ID mode
-        Padding(
-          key: const Key('install_patch_0x60_preview'),
-          padding: const EdgeInsets.only(bottom: 4),
-          child: _PatchPreviewLine(
-            offsetLabel: '0x60 Effect ID',
-            value: plan.willPatchEffectId
-                ? '${plan.formattedOriginalEffectId} → $indexModeText'
-                : indexModeText,
-            valueColor: plan.willPatchEffectId
-                ? StudioTheme.colorPrimaryAction
-                : Colors.white70,
-          ),
-        ),
+        const SizedBox(height: 4),
 
         // Collision auto-resolution or ZEM A recommendation callout
         if (plan.collisionResolvedWithAltIndex)
@@ -1169,7 +1170,7 @@ Widget _buildBinaryPatchPreviewCard({
             ),
           ),
 
-        // Compact O / A selector control
+        // Compact O / A selector control (kept visible for collision control)
         if (showIndexSelector && variant != null) ...[
           const SizedBox(height: 4),
           Wrap(
@@ -1218,6 +1219,96 @@ Widget _buildBinaryPatchPreviewCard({
             ],
           ),
         ],
+
+        // Collapsible Technical Details (raw hex offsets & CRC32)
+        const SizedBox(height: 4),
+        const Divider(color: StudioTheme.surfaceBorder, height: 1),
+        ExpansionTile(
+          key: const Key('install_technical_details_tile'),
+          initiallyExpanded: false,
+          dense: true,
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(top: 4, bottom: 2),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          iconColor: StudioTheme.colorPrimaryAction,
+          collapsedIconColor: StudioTheme.colorNeutralMuted,
+          title: const Text(
+            'Technical Details',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: StudioTheme.colorNeutralText,
+            ),
+          ),
+          subtitle: Text(
+            plan.requiresAnyPatch
+                ? 'Header patch bytes (0x0C / 0x5F / 0x60) & CRC32'
+                : 'Header bytes & Effect ID',
+            style: const TextStyle(
+              fontSize: 10,
+              color: StudioTheme.colorNeutralMuted,
+            ),
+          ),
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  plan.requiresAnyPatch
+                      ? 'CRC32 recomputed in memory'
+                      : 'No binary patch needed',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontFamily: 'monospace',
+                    color: plan.requiresAnyPatch
+                        ? StudioTheme.colorPrimaryAction
+                        : Colors.white54,
+                  ),
+                ),
+              ),
+            ),
+            if (plan.patchesTargetMask0xC)
+              Padding(
+                key: const Key('install_patch_0xc_preview'),
+                padding: const EdgeInsets.only(bottom: 4),
+                child: _PatchPreviewLine(
+                  offsetLabel: '0x0C Mask',
+                  value: '$orig0xC → $target0xC',
+                  valueColor: StudioTheme.colorDirty,
+                ),
+              ),
+            Padding(
+              key: const Key('install_patch_0x5f_preview'),
+              padding: const EdgeInsets.only(bottom: 4),
+              child: _PatchPreviewLine(
+                offsetLabel: '0x5F Category',
+                value: plan.willPatchGroupByte
+                    ? '$origGroupHex → $targetGroupHex ($targetCategoryName)'
+                        '${plan.groupResolvedFromZem ? ' • ZEM Types ZD2' : ''}'
+                    : '$targetGroupHex ($targetCategoryName)'
+                        '${plan.groupResolvedFromZem ? ' • ZEM Types ZD2' : ''}',
+                valueColor: plan.willPatchGroupByte
+                    ? StudioTheme.colorConnected
+                    : Colors.white70,
+              ),
+            ),
+            Padding(
+              key: const Key('install_patch_0x60_preview'),
+              padding: const EdgeInsets.only(bottom: 2),
+              child: _PatchPreviewLine(
+                offsetLabel: '0x60 Effect ID',
+                value: plan.willPatchEffectId
+                    ? '${plan.formattedOriginalEffectId} → $indexModeText'
+                    : indexModeText,
+                valueColor: plan.willPatchEffectId
+                    ? StudioTheme.colorPrimaryAction
+                    : Colors.white70,
+              ),
+            ),
+          ],
+        ),
       ],
     ),
   );
