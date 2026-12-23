@@ -1,12 +1,23 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.6.0` (`1.6.0+7`) **Release Ready** — ZEM Effects `.ZD2` Offline Database, Cross-Pedal `0x0C`/`0x5F`/`0x60` Remapping, `O`/`A` Collision Auto-Resolution & Compatibility Guardrails  
-**Active Milestone:** `v1.6.0` Release Ready (Hardware-Verified on `MS-60B+`)  
-**Last Updated:** 2026-12-11
+**Current Status:** `v1.7.0` (`feat/v1.7-ui-clarity`) **In Progress** — Phase 2A UI Layout, Clarity & Control Grouping (uncommitted for visual review; `pubspec.yaml` remains `1.6.0+7`)  
+**Active Milestone:** `v1.7.0` UI Clarity Pass (Phases 2A / 2B / 2C)  
+**Last Updated:** 2026-12-20
 
 ---
 
 ## 1. Milestone Roadmap
+
+### 🟡 `v1.7.0` (In Progress on `feat/v1.7-ui-clarity`) — UI Clarity, Layout Rebalance & Control Grouping
+*Status:* **Phase 2A Implemented (Awaiting Visual Review)** *(No `pubspec.yaml` bump, no `README.md` update, and no commit/push yet)*
+- [x] **Phase 2A — UI Layout, Clarity & Control Grouping:**
+  * **Top Hardware & Workspace Bar (`ConnectionBarWidget`):** Kept connection/port/device/discovery/`Stage Mode`/About controls; moved `New`, `Save`, and `UNSAVED` into Row 2; promoted **`Manage Effects`** (Zoom onboard, custom `.ZD2`, & Handy Guitar Lab) next to `Device:` with reactive count badge; labeled **`Tuner`** across desktop and compact widths.
+  * **Patch Lifecycle & Editing Bar (`PatchMetadataHeaderWidget`):** Removed decorative `edit_note` icon; unified single `'UNSAVED'` badge; grouped **`New`**, **`Save`**, **`Save Copy As...`** | **`Write to Pedal...`**; compacted BPM into a clickable pill with `−`/`+` steppers and popover slider (`40–250`); grouped `A|B`, `Diff`, and `⋮` inside one bordered container.
+  * **Signal Chain Strip (`SignalChainStripWidget`):** Renamed `Swap` to **`Replace`** (`Icons.find_replace`); placed `L/R OUT` dropdown chevron inline with dry/mid-chain tap tooltip; made the entire LED + `ON`/`BYP` footer toggle bypass; shortened `OVERDRIVE/DISTORTION` slot badge to `'OD / DIST'` with full category tooltip.
+  * **Editor / Palette Split & Slot Inspector (`main.dart`, `responsive_layout.dart`, `slot_inspector_widget.dart`, `effect_bank_palette_widget.dart`):** Reconciled `showSideBySidePalette` breakpoint and replaced hardcoded `270/320px` palette width with a responsive 3:2 split (`320–440px` bounded); removed `.ZD2` button from palette header and shortened search hint; stripped duplicate category suffix from closed inspector dropdown and showed `open_effect_picker_button` only when the docked palette is hidden.
+  * **Preset Library Sidebar (`patch_library_drawer_or_panel.dart`):** Replaced clipping horizontal device chips with a full 9-model **Device filter dropdown**; paired Export (`file_upload_outlined`) / Import (`file_download_outlined`) icons while reserving `swap_horiz` for Bank Manager; trimmed card footer to **`Write to Slot`**, **`Load`**, and a **`⋮` overflow menu** preserving all action keys.
+- [ ] **Phase 2B — Follow-up Polish & Visual Review Adjustments** *(pending product owner review of Phase 2A)*
+- [ ] **Phase 2C — Documentation (`README.md`), Version Bump & Release Prep**
 
 ### 🟢 Release `v1.6.0` (`1.6.0+7`) — ZEM Effects `.ZD2` Offline Database, Cross-Pedal `0x0C`/`0x5F`/`0x60` Remapping & `O`/`A` Collision Auto-Resolution
 *Status:* **Release Ready** *(Bumped `pubspec.yaml`, `AppInfo.version`, packaging metadata, `README.md`, `THIRD_PARTY_NOTICES.md`, and `fastlane/metadata/android/en-US/changelogs/7.txt` to `1.6.0+7`; zero external `pub.dev` dependencies; `flutter analyze --no-pub` 0 issues; `flutter test --no-pub` 683 passing tests)*

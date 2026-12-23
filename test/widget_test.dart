@@ -117,7 +117,9 @@ void main() {
     await tester.pumpWidget(const SignalChainApp());
     await tester.pumpAndSettle();
 
-    // Test Export Dialog
+    // Test Export Dialog via preset card overflow menu
+    await tester.tap(find.byKey(const Key('preset_card_menu_zoom_sample_slap_punch_button')));
+    await tester.pumpAndSettle();
     final exportButton = find.byKey(const Key('export_patch_zoom_sample_slap_punch_button'));
     expect(exportButton, findsOneWidget);
     await tester.tap(exportButton);

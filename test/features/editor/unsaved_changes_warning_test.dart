@@ -19,6 +19,7 @@ import 'package:signal_chain_flutter/core/storage/setlist_repository.dart';
 import 'package:signal_chain_flutter/features/connection/connection_bar_widget.dart';
 import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
 import 'package:signal_chain_flutter/features/editor/patch_editor_controller.dart';
+import 'package:signal_chain_flutter/features/editor/patch_metadata_header_widget.dart';
 import 'package:signal_chain_flutter/features/editor/unsaved_changes_dialog.dart';
 import 'package:signal_chain_flutter/features/editor/write_to_slot_dialog.dart';
 import 'package:signal_chain_flutter/features/library/bank_manager_dialog.dart';
@@ -217,9 +218,8 @@ void main() {
         MaterialApp(
           theme: StudioTheme.darkTheme,
           home: Scaffold(
-            body: ConnectionBarWidget(
-              connectionController: h.connection,
-              editorController: h.editor,
+            body: PatchMetadataHeaderWidget(
+              controller: h.editor,
               libraryController: h.library,
             ),
           ),

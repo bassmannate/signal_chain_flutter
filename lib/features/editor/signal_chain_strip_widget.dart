@@ -364,7 +364,7 @@ class SignalChainStripWidget extends StatelessWidget {
     final accentColor = isSplit ? StudioTheme.colorFilterEq : Colors.grey.shade400;
 
     return Tooltip(
-      message: 'Configure Right-Output (R-Out) Signal Tap',
+      message: 'Right jack can tap dry or mid-chain audio (R-Out)',
       child: PopupMenuButton<int>(
         key: const Key('right_out_tap_selector'),
         color: StudioTheme.surfaceElevated,
@@ -465,8 +465,9 @@ class SignalChainStripWidget extends StatelessWidget {
     final isSplit = showRightOut && activeTapCode != RightOutputTap.endOfChain;
 
     final badge = Container(
-      width: showRightOut ? 64 : 56,
+      width: showRightOut ? 78 : 56,
       height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       margin: isRtl ? const EdgeInsets.only(right: 4) : const EdgeInsets.only(left: 4),
       decoration: BoxDecoration(
         color: StudioTheme.surfaceElevated.withValues(alpha: 0.5),
@@ -486,14 +487,25 @@ class SignalChainStripWidget extends StatelessWidget {
             color: StudioTheme.colorAmpCab,
           ),
           SizedBox(height: showRightOut ? 6 : 8),
-          Text(
-            showRightOut ? (isSplit ? 'L OUT' : 'L/R OUT') : 'OUT',
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: showRightOut ? 10.5 : 12,
-              fontWeight: FontWeight.bold,
-              letterSpacing: showRightOut ? 0.5 : 1.2,
-              color: StudioTheme.colorAmpCab,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  showRightOut ? (isSplit ? 'L OUT' : 'L/R OUT') : 'OUT',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: showRightOut ? 10.5 : 12,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: showRightOut ? 0.3 : 1.2,
+                    color: StudioTheme.colorAmpCab,
+                  ),
+                ),
+                if (showRightOut)
+                  Icon(Icons.arrow_drop_down, size: 13, color: Colors.grey.shade400),
+              ],
             ),
           ),
           const SizedBox(height: 2),
@@ -506,10 +518,6 @@ class SignalChainStripWidget extends StatelessWidget {
               color: Colors.grey.shade500,
             ),
           ),
-          if (showRightOut) ...[
-            const SizedBox(height: 2),
-            Icon(Icons.arrow_drop_down, size: 14, color: Colors.grey.shade400),
-          ],
         ],
       ),
     );
@@ -520,7 +528,7 @@ class SignalChainStripWidget extends StatelessWidget {
 
     return Center(
       child: Tooltip(
-        message: 'Configure R-Out Signal Tap',
+        message: 'Right jack can tap dry or mid-chain audio (click to configure R-Out)',
         child: PopupMenuButton<int>(
           key: const Key('signal_chain_out_badge'),
           color: StudioTheme.surfaceElevated,
@@ -731,7 +739,7 @@ class SignalChainStripWidget extends StatelessWidget {
           color: Colors.transparent,
           borderRadius: BorderRadius.circular(8),
           child: SizedBox(
-            width: 154,
+            width: 164,
             height: cardHeight,
             child: _buildSlotCardContent(
               context,
@@ -803,7 +811,7 @@ class SignalChainStripWidget extends StatelessWidget {
       onTap: () => controller.selectSlot(index),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        width: 154,
+        width: 164,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
           color: isHovered
@@ -851,20 +859,23 @@ class SignalChainStripWidget extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: categoryColor.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      def.category.toUpperCase(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 8.5,
-                        fontWeight: FontWeight.bold,
-                        color: categoryColor,
+                  child: Tooltip(
+                    message: def.category,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: categoryColor.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        _formatSlotCategoryBadge(def.category),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.bold,
+                          color: categoryColor,
+                        ),
                       ),
                     ),
                   ),
@@ -978,7 +989,7 @@ class SignalChainStripWidget extends StatelessWidget {
                             )
                         : null,
                     child: Padding(
-                      padding: const EdgeInsets.all(5),
+                      padding: const EdgeInsets.all(4),
                       child: Icon(
                         Icons.arrow_back,
                         size: 16,
@@ -994,40 +1005,45 @@ class SignalChainStripWidget extends StatelessWidget {
                 ),
 
                 // Change Effect Button
-                InkWell(
-                  key: Key('change_effect_slot_$index'),
-                  borderRadius: BorderRadius.circular(4),
-                  onTap: () async {
-                    final selected = await EffectPickerDialog.show(
-                      context: context,
-                      deviceFamily: family,
-                      currentEffectId: slot.effectId,
-                      title: 'Change Slot #${index + 1} Effect',
-                      editorController: controller,
-                    );
-                    if (selected != null) {
-                      controller.changeSlotEffect(index, selected.effectId);
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: StudioTheme.surface,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(
-                        color: isSelected ? categoryColor.withValues(alpha: 0.5) : StudioTheme.surfaceBorder,
-                      ),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.swap_horiz, size: 12, color: Colors.grey),
-                        SizedBox(width: 2),
-                        Text(
-                          'Swap',
-                          style: TextStyle(fontSize: 9.5, color: Colors.white70),
+                Flexible(
+                  child: InkWell(
+                    key: Key('change_effect_slot_$index'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () async {
+                      final selected = await EffectPickerDialog.show(
+                        context: context,
+                        deviceFamily: family,
+                        currentEffectId: slot.effectId,
+                        title: 'Change Slot #${index + 1} Effect',
+                        editorController: controller,
+                      );
+                      if (selected != null) {
+                        controller.changeSlotEffect(index, selected.effectId);
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: StudioTheme.surface,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: isSelected ? categoryColor.withValues(alpha: 0.5) : StudioTheme.surfaceBorder,
                         ),
-                      ],
+                      ),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.find_replace, size: 12, color: Colors.grey),
+                            SizedBox(width: 2),
+                            Text(
+                              'Replace',
+                              style: TextStyle(fontSize: 9.5, color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1050,7 +1066,7 @@ class SignalChainStripWidget extends StatelessWidget {
                             )
                         : null,
                     child: Padding(
-                      padding: const EdgeInsets.all(5),
+                      padding: const EdgeInsets.all(4),
                       child: Icon(
                         Icons.arrow_forward,
                         size: 16,
@@ -1068,63 +1084,65 @@ class SignalChainStripWidget extends StatelessWidget {
             ),
             const SizedBox(height: 2),
 
-            // LED & Bypass Button
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                // LED Light
-                Row(
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: slot.isEnabled
-                            ? categoryColor
-                            : Colors.grey.shade700,
-                        boxShadow: slot.isEnabled
-                            ? [
-                                BoxShadow(
-                                  color: categoryColor.withValues(alpha: 0.8),
-                                  blurRadius: 6,
-                                  spreadRadius: 1,
-                                ),
-                              ]
-                            : null,
+            // LED & Bypass Footer Strip (entire row toggles bypass)
+            Tooltip(
+              message: slot.isEnabled ? 'Bypass Effect' : 'Enable Effect',
+              child: InkWell(
+                key: Key('toggle_slot_${index}_button'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => controller.toggleSlotEnabled(index),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      // LED Light
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: slot.isEnabled
+                                  ? categoryColor
+                                  : Colors.grey.shade700,
+                              boxShadow: slot.isEnabled
+                                  ? [
+                                      BoxShadow(
+                                        color: categoryColor.withValues(alpha: 0.8),
+                                        blurRadius: 6,
+                                        spreadRadius: 1,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            slot.isEnabled ? 'ON' : 'BYP',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                              color: slot.isEnabled ? categoryColor : Colors.grey,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      slot.isEnabled ? 'ON' : 'BYP',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.bold,
+
+                      // Power Icon Indicator
+                      Icon(
+                        slot.isEnabled
+                            ? Icons.power_settings_new
+                            : Icons.power_settings_new_outlined,
+                        size: 19,
                         color: slot.isEnabled ? categoryColor : Colors.grey,
                       ),
-                    ),
-                  ],
-                ),
-
-                // Bypass Toggle Button
-                IconButton(
-                  key: Key('toggle_slot_${index}_button'),
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ],
                   ),
-                  iconSize: 19,
-                  icon: Icon(
-                    slot.isEnabled
-                        ? Icons.power_settings_new
-                        : Icons.power_settings_new_outlined,
-                    color: slot.isEnabled ? categoryColor : Colors.grey,
-                  ),
-                  tooltip: slot.isEnabled ? 'Bypass Effect' : 'Enable Effect',
-                  onPressed: () => controller.toggleSlotEnabled(index),
                 ),
-              ],
+              ),
             ),
           ],
         ),
@@ -1226,5 +1244,27 @@ class SignalChainStripWidget extends StatelessWidget {
         );
       },
     );
+  }
+
+  static String _formatSlotCategoryBadge(String category) {
+    final normalized = category.trim().toLowerCase();
+    switch (normalized) {
+      case 'overdrive/distortion':
+        return 'OD / DIST';
+      case 'dynamics/filter':
+        return 'DYN / FLT';
+      case 'filter/eq':
+        return 'FILTER / EQ';
+      case 'delay/reverb':
+        return 'DLY / REV';
+      case 'cabinet/ir':
+        return 'CAB / IR';
+      case 'amp/cab':
+        return 'AMP / CAB';
+      case 'pitch shift':
+        return 'PITCH';
+      default:
+        return category.toUpperCase();
+    }
   }
 }

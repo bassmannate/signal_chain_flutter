@@ -12,10 +12,12 @@ import 'rotary_knob_widget.dart';
 /// an adaptive grid of rotary knobs for known effect parameters and algorithm swapping.
 class SlotInspectorWidget extends StatefulWidget {
   final PatchEditorController controller;
+  final bool showEffectPickerButton;
 
   const SlotInspectorWidget({
     super.key,
     required this.controller,
+    this.showEffectPickerButton = true,
   });
 
   @override
@@ -274,24 +276,25 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                         availableEffects,
                         maxWidth: isNarrow ? 165 : 210,
                       ),
-                      IconButton(
-                        key: const Key('open_effect_picker_button'),
-                        icon: const Icon(Icons.search, size: 20, color: StudioTheme.colorModulation),
-                        tooltip: 'Browse Effect Catalog',
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        onPressed: () async {
-                          final selected = await EffectPickerDialog.show(
-                            context: context,
-                            deviceFamily: family,
-                            currentEffectId: slot.effectId,
-                            title: 'Change Slot #${slot.slotIndex + 1} Effect',
-                            editorController: widget.controller,
-                          );
-                          if (selected != null) {
-                            widget.controller.changeSlotEffect(slot.slotIndex, selected.effectId);
-                          }
-                        },
-                      ),
+                      if (widget.showEffectPickerButton)
+                        IconButton(
+                          key: const Key('open_effect_picker_button'),
+                          icon: const Icon(Icons.search, size: 20, color: StudioTheme.colorModulation),
+                          tooltip: 'Browse Effect Catalog',
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          onPressed: () async {
+                            final selected = await EffectPickerDialog.show(
+                              context: context,
+                              deviceFamily: family,
+                              currentEffectId: slot.effectId,
+                              title: 'Change Slot #${slot.slotIndex + 1} Effect',
+                              editorController: widget.controller,
+                            );
+                            if (selected != null) {
+                              widget.controller.changeSlotEffect(slot.slotIndex, selected.effectId);
+                            }
+                          },
+                        ),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -409,6 +412,16 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
           fontWeight: FontWeight.bold,
           color: Colors.white,
         ),
+        selectedItemBuilder: (context) => availableEffects.map((def) {
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              def.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          );
+        }).toList(),
         items: availableEffects.map((def) {
           return DropdownMenuItem<String>(
             value: def.effectId,

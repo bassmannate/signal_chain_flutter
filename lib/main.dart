@@ -776,7 +776,10 @@ class _SignalChainAppState extends State<SignalChainApp> {
                     bodyConstraints.maxHeight,
                   );
                   final showSideBySidePalette =
-                      bodyConstraints.maxWidth >= 700 && !isShortBody;
+                      ResponsiveLayoutMetrics.shouldShowSideBySidePalette(
+                    bodyWidth: bodyConstraints.maxWidth,
+                    bodyHeight: bodyConstraints.maxHeight,
+                  );
 
                   final stripWidget = Padding(
                     padding: EdgeInsets.all(pad),
@@ -784,6 +787,12 @@ class _SignalChainAppState extends State<SignalChainApp> {
                   );
 
                   if (showSideBySidePalette) {
+                    final availableContentWidth =
+                        (bodyConstraints.maxWidth - (pad * 3)).clamp(0.0, double.infinity);
+                    final paletteWidth =
+                        ResponsiveLayoutMetrics.computePalettePanelWidth(
+                      availableContentWidth,
+                    );
                     return Column(
                       children: [
                         stripWidget,
@@ -794,14 +803,14 @@ class _SignalChainAppState extends State<SignalChainApp> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Expanded(
-                                  flex: 3,
                                   child: SlotInspectorWidget(
                                     controller: _editorController,
+                                    showEffectPickerButton: false,
                                   ),
                                 ),
                                 SizedBox(width: pad),
                                 SizedBox(
-                                  width: metrics.palettePanelWidth,
+                                  width: paletteWidth,
                                   child: EffectBankPaletteWidget(
                                     controller: _editorController,
                                   ),

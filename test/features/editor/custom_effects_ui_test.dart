@@ -11,9 +11,11 @@ import 'package:signal_chain_flutter/core/midi/midi_port_descriptor.dart';
 import 'package:signal_chain_flutter/core/midi/mock_midi_transport.dart';
 import 'package:signal_chain_flutter/core/storage/custom_effect_repository.dart';
 import 'package:signal_chain_flutter/core/storage/flst_backup_repository.dart';
+import 'package:signal_chain_flutter/core/storage/in_memory_patch_library_repository.dart';
 import 'package:signal_chain_flutter/core/zd2/zd2_header_patcher.dart';
 import 'package:signal_chain_flutter/core/zd2/zd2_parser.dart';
 import 'package:signal_chain_flutter/core/zd2/zem_effect_database.dart';
+import 'package:signal_chain_flutter/features/connection/connection_bar_widget.dart';
 import 'package:signal_chain_flutter/features/connection/device_connection_controller.dart';
 import 'package:signal_chain_flutter/features/editor/custom_effects_dialog.dart';
 import 'package:signal_chain_flutter/features/editor/effect_bank_palette_widget.dart';
@@ -21,6 +23,7 @@ import 'package:signal_chain_flutter/features/editor/effect_picker_dialog.dart';
 import 'package:signal_chain_flutter/features/editor/patch_editor_controller.dart';
 import 'package:signal_chain_flutter/features/editor/signal_chain_strip_widget.dart';
 import 'package:signal_chain_flutter/features/editor/slot_inspector_widget.dart';
+import 'package:signal_chain_flutter/features/library/patch_library_controller.dart';
 import 'package:signal_chain_flutter/features/theme/studio_theme.dart';
 import 'package:signal_chain_flutter/models/device_family.dart';
 import 'package:signal_chain_flutter/models/effect_slot.dart';
@@ -233,10 +236,14 @@ void main() {
     );
 
     testWidgets(
-      'EffectBankPaletteWidget shows Custom (.ZD2) button for Zoom families with count badge and hides it for Line 6',
+      'ConnectionBarWidget shows Manage Effects button for Zoom families with count badge and hides it for Line 6',
       (tester) async {
         final h = createHarness(family: DeviceFamily.zoomMs60bPlus);
+        final library = PatchLibraryController(
+          repository: InMemoryPatchLibraryRepository(),
+        );
         addTearDown(() async {
+          library.dispose();
           h.editor.dispose();
           h.connection.dispose();
           await h.transport.dispose();
@@ -247,9 +254,12 @@ void main() {
             theme: StudioTheme.darkTheme,
             home: Scaffold(
               body: SizedBox(
-                width: 320,
-                height: 600,
-                child: EffectBankPaletteWidget(controller: h.editor),
+                width: 1280,
+                child: ConnectionBarWidget(
+                  connectionController: h.connection,
+                  editorController: h.editor,
+                  libraryController: library,
+                ),
               ),
             ),
           ),
@@ -257,11 +267,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Visible for Zoom MS-60B+, no count pill yet
+        // Visible for Zoom MS-60B+, labeled Manage Effects, no count pill yet
         expect(find.byKey(const Key('palette_custom_effects_button')), findsOneWidget);
+        expect(find.text('Manage Effects'), findsOneWidget);
         expect(find.byKey(const Key('palette_custom_effects_count')), findsNothing);
 
-        // Register a custom effect -> palette updates reactively via catalogRevision!
+        // Register a custom effect -> toolbar updates reactively via catalogRevision!
         EffectCatalogRegistry.registerCustomEffect(
           const EffectDefinition(
             effectId: '0x04000999',

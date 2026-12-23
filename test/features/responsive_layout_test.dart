@@ -63,7 +63,7 @@ void main() {
 
       // 2. Patch metadata header wraps cleanly within 390px
       expectFitsHorizontally(tester, find.byKey(const Key('patch_name_textfield')), size.width);
-      expectFitsHorizontally(tester, find.byKey(const Key('patch_tempo_slider')), size.width);
+      expectFitsHorizontally(tester, find.byKey(const Key('patch_tempo_display')), size.width);
       expectFitsHorizontally(
         tester,
         find.byKey(const Key('write_to_hardware_slot_button')),
@@ -120,6 +120,11 @@ void main() {
       await tester.tap(find.byKey(const Key('library_tab_local')));
       await tester.pumpAndSettle();
 
+      final cardMenuFinder = find.byKey(const Key('preset_card_menu_zoom_sample_slap_punch_button'));
+      await tester.ensureVisible(cardMenuFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(cardMenuFinder);
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('export_patch_zoom_sample_slap_punch_button')));
       await tester.pumpAndSettle();
       expect(find.byType(PatchExportDialog), findsOneWidget);
@@ -178,6 +183,11 @@ void main() {
 
       // Open Export dialog in 844x390 landscape (previously hardcoded height 380 overflowed)
       await tester.tap(find.byKey(const Key('toggle_library_button')));
+      await tester.pumpAndSettle();
+      final cardMenuFinder = find.byKey(const Key('preset_card_menu_zoom_sample_slap_punch_button'));
+      await tester.ensureVisible(cardMenuFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(cardMenuFinder);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('export_patch_zoom_sample_slap_punch_button')));
       await tester.pumpAndSettle();

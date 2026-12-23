@@ -58,12 +58,30 @@ class ResponsiveLayoutMetrics {
   /// on expanded desktop viewports with adequate vertical space.
   bool get showLibraryPanel => isExpanded && height >= 480;
 
+  /// Shows the Effect Palette side-by-side with the Slot Inspector when the
+  /// editor body has enough room without cramping the knob grid.
+  static bool shouldShowSideBySidePalette({
+    required double bodyWidth,
+    required double bodyHeight,
+  }) =>
+      bodyWidth >= 700 && !isShortEditorBody(bodyHeight);
+
   /// Shows the Effect Palette side-by-side with the Slot Inspector when there
   /// is enough horizontal room without cramping the knob grid.
-  bool get showSideBySidePalette => width >= 760 && !isShortViewport;
+  bool get showSideBySidePalette => width >= 700 && !isShortViewport;
+
+  /// Responsive width for the docked Effect Palette panel using a 3:2
+  /// Inspector:Palette split bounded to `320–440px` where space permits.
+  static double computePalettePanelWidth(double availableContentWidth) {
+    final proportional = availableContentWidth * 0.4;
+    if (availableContentWidth >= 800) {
+      return proportional.clamp(320.0, 440.0);
+    }
+    return proportional;
+  }
 
   /// Docked Effect Palette panel width.
-  double get palettePanelWidth => width > 1280 ? 320.0 : 270.0;
+  double get palettePanelWidth => computePalettePanelWidth(width);
 
   /// Docked Patch Library & Hardware Bank side panel width.
   double get libraryPanelWidth => width > 1280 ? 340.0 : 300.0;
