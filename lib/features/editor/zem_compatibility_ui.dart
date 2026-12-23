@@ -70,7 +70,7 @@ class ZemCompatibilityStyle {
         return const ZemCompatibilityStyle(
           fullLabel: 'Likely Compatible (pc)',
           compactCode: 'pc',
-          color: StudioTheme.colorModulation,
+          color: StudioTheme.colorPrimaryAction,
           icon: Icons.check_circle_outline,
         );
       case ZemCompatibilityFlag.remap0xC:
@@ -84,7 +84,7 @@ class ZemCompatibilityStyle {
         return const ZemCompatibilityStyle(
           fullLabel: 'Likely 0xC Patch (prc)',
           compactCode: 'prc',
-          color: StudioTheme.colorFilterEq,
+          color: StudioTheme.colorDirty,
           icon: Icons.build_circle_outlined,
         );
       case ZemCompatibilityFlag.incompatible:
@@ -426,7 +426,7 @@ Future<Zd2InstallConfirmationResult?> showZd2InstallConfirmationDialog({
                 : 'Original O';
             effectIdPreviewValue =
                 '${plan.formattedOriginalEffectId} → ${plan.formattedTargetEffectId} ($choiceLabel)';
-            effectIdPreviewColor = StudioTheme.colorModulation;
+            effectIdPreviewColor = StudioTheme.colorPrimaryAction;
           } else if (willRemapCategory) {
             effectIdPreviewValue = '${plan.formattedTargetEffectId} (unchanged)';
             effectIdPreviewColor = null;
@@ -488,7 +488,7 @@ Future<Zd2InstallConfirmationResult?> showZd2InstallConfirmationDialog({
                 Icon(
                   Icons.system_update_alt,
                   size: 18,
-                  color: StudioTheme.colorCustom,
+                  color: StudioTheme.colorHardwareAction,
                 ),
                 SizedBox(width: 8),
                 Expanded(
@@ -946,7 +946,7 @@ Future<Zd2InstallConfirmationResult?> showZd2InstallConfirmationDialog({
                     // 9. Safety notice
                     const SizedBox(height: 10),
                     _buildInstallAlertBox(
-                      color: StudioTheme.colorCustom,
+                      color: StudioTheme.colorHardwareAction,
                       icon: Icons.shield_outlined,
                       text:
                           'Safety: FLST_SEQ.ZT2 (and any overwritten .ZD2) and companion .ZIC will be '
@@ -974,7 +974,7 @@ Future<Zd2InstallConfirmationResult?> showZd2InstallConfirmationDialog({
                       ? StudioTheme.colorDisconnected
                       : (isExactOverwrite
                           ? StudioTheme.colorDirty
-                          : StudioTheme.colorCustom),
+                          : StudioTheme.colorHardwareAction),
                   foregroundColor: requiresIncompatibleOverride
                       ? Colors.white
                       : Colors.black,
@@ -1042,7 +1042,7 @@ Widget _buildBinaryPatchPreviewCard({
       borderRadius: BorderRadius.circular(8),
       border: Border.all(
         color: plan.requiresAnyPatch
-            ? StudioTheme.colorModulation.withValues(alpha: 0.45)
+            ? StudioTheme.colorPrimaryAction.withValues(alpha: 0.45)
             : StudioTheme.surfaceBorder,
       ),
     ),
@@ -1055,7 +1055,7 @@ Widget _buildBinaryPatchPreviewCard({
               Icons.memory_outlined,
               size: 14,
               color: plan.requiresAnyPatch
-                  ? StudioTheme.colorModulation
+                  ? StudioTheme.colorPrimaryAction
                   : Colors.white60,
             ),
             const SizedBox(width: 6),
@@ -1075,7 +1075,7 @@ Widget _buildBinaryPatchPreviewCard({
                 fontSize: 9.5,
                 fontFamily: 'monospace',
                 color: plan.requiresAnyPatch
-                    ? StudioTheme.colorModulation
+                    ? StudioTheme.colorPrimaryAction
                     : Colors.white54,
               ),
             ),
@@ -1122,7 +1122,7 @@ Widget _buildBinaryPatchPreviewCard({
                 ? '${plan.formattedOriginalEffectId} → $indexModeText'
                 : indexModeText,
             valueColor: plan.willPatchEffectId
-                ? StudioTheme.colorModulation
+                ? StudioTheme.colorPrimaryAction
                 : Colors.white70,
           ),
         ),
@@ -1151,7 +1151,7 @@ Widget _buildBinaryPatchPreviewCard({
               'ZEM recommends Alternative (A) ID on $pedalLabel to prevent cross-model ID collisions.',
               style: const TextStyle(
                 fontSize: 10.5,
-                color: StudioTheme.colorModulation,
+                color: StudioTheme.colorPrimaryAction,
               ),
             ),
           )

@@ -1,15 +1,15 @@
 # Project Status & Milestone Roadmap: `signal_chain_flutter`
 
-**Current Status:** `v1.7.0` (`feat/v1.7-ui-clarity`) **In Progress** — Phase 2A UI Layout, Clarity & Control Grouping (uncommitted for visual review; `pubspec.yaml` remains `1.6.0+7`)  
+**Current Status:** `v1.7.0` (`feat/v1.7-ui-clarity`) **In Progress** — Phases 2A & 2B implemented (uncommitted for visual review; `pubspec.yaml` remains `1.6.0+7`)  
 **Active Milestone:** `v1.7.0` UI Clarity Pass (Phases 2A / 2B / 2C)  
-**Last Updated:** 2026-12-20
+**Last Updated:** 2026-12-22
 
 ---
 
 ## 1. Milestone Roadmap
 
 ### 🟡 `v1.7.0` (In Progress on `feat/v1.7-ui-clarity`) — UI Clarity, Layout Rebalance & Control Grouping
-*Status:* **Phase 2A Implemented (Awaiting Visual Review)** *(No `pubspec.yaml` bump, no `README.md` update, and no commit/push yet)*
+*Status:* **Phases 2A & 2B Implemented (Awaiting Visual Review)** *(No `pubspec.yaml` bump, no `README.md` update, and no commit/push yet)*
 - [x] **Phase 2A — UI Layout, Clarity & Control Grouping:**
   * **Top Hardware & Workspace Bar (`ConnectionBarWidget`):** Kept connection/port/device/discovery/`Stage Mode`/About controls; moved `New`, `Save`, and `UNSAVED` into Row 2; promoted **`Manage Effects`** (Zoom onboard, custom `.ZD2`, & Handy Guitar Lab) next to `Device:` with reactive count badge; labeled **`Tuner`** across desktop and compact widths.
   * **Patch Lifecycle & Editing Bar (`PatchMetadataHeaderWidget`):** Removed decorative `edit_note` icon; unified single `'UNSAVED'` badge; grouped **`New`**, **`Save`**, **`Save Copy As...`** | **`Write to Pedal...`**; compacted BPM into a clickable pill with `−`/`+` steppers and popover slider (`40–250`); grouped `A|B`, `Diff`, and `⋮` inside one bordered container.
@@ -17,7 +17,11 @@
   * **Empty (0-Slot) Zoom Patch Editing (`PatchEditorController`, `ZoomMsPlusProtocol`, `SignalChainStripWidget`, `SlotInspectorWidget`):** Removed the `slots.length > 1` / `<= 1` guard on Zoom `0x6E` families (MS+ and Zoom Four) so the last remaining effect can be deleted to leave a dry 0-slot patch while keeping Line 6's fixed 4-slot guard enforced in both UI and controller; fixed `selectedSlotIndex` clamping to `0` and `PRM2[13]` `R-Out` clamping to `0` (`End (L+R)`) on empty chains; added a `'DRY / EMPTY'` badge in the Signal Chain subheader and a friendly `'Empty Patch (Dry Signal)'` empty state in `SlotInspectorWidget`.
   * **Editor / Palette Split & Slot Inspector (`main.dart`, `responsive_layout.dart`, `slot_inspector_widget.dart`, `effect_bank_palette_widget.dart`):** Reconciled `showSideBySidePalette` breakpoint and replaced hardcoded `270/320px` palette width with a responsive 3:2 split (`320–440px` bounded); removed `.ZD2` button from palette header and shortened search hint; stripped duplicate category suffix from closed inspector dropdown and showed `open_effect_picker_button` only when the docked palette is hidden.
   * **Preset Library Sidebar (`patch_library_drawer_or_panel.dart`):** Replaced clipping horizontal device chips with a full 9-model **Device filter dropdown**; paired Export (`file_upload_outlined`) / Import (`file_download_outlined`) icons while reserving `swap_horiz` for Bank Manager; trimmed card footer to **`Write to Slot`**, **`Load`**, and a **`⋮` overflow menu** preserving all action keys.
-- [ ] **Phase 2B — Follow-up Polish & Visual Review Adjustments** *(pending product owner review of Phase 2A)*
+- [x] **Phase 2B — Color Semantic Consistency & Cross-Device `Load` Handling:**
+  * **Semantic UI Chrome Tokens (`StudioTheme`):** Added dedicated tokens (`colorActive`, `colorPrimaryAction`, `colorHardwareAction`, `colorWarning`, `colorNeutralText`, `colorNeutralMuted`, `colorNeutralBorder`, `colorDestructive`) while keeping DSP category hues (`colorDynamics`, `colorFilterEq`, `colorPreamp`, `colorModulation`, `colorAmpCab`, etc.) and `getCategoryColor(...)` intact. Updated `StudioTheme.darkTheme` primary/focus/slider/chip accents to `colorPrimaryAction`.
+  * **Widget Color Cleanup:** Untangled UI chrome colors across `ConnectionBarWidget`, `PatchMetadataHeaderWidget`, `SignalChainStripWidget`, `SlotInspectorWidget`, `EffectBankPaletteWidget`, `PatchLibraryDrawerOrPanel`, `HardwareBankBrowserWidget`, `BankManagerDialog`, `SetlistBrowserWidget`, `zem_compatibility_ui.dart`, and `main.dart`. Hardware actions (`Write to Pedal...`, `Write to Slot`, `Bank Manager`, `HW Bank`, `Manage Effects`, sync/restore) use indigo `colorHardwareAction`; primary/library actions (`Save`, `Load`, `Import`/`Export`, active tabs, `+ Add Effect`) use studio blue `colorPrimaryAction`; warnings/dirty/missing/ZEM `rc`/`prc`/active Tuner use amber `colorWarning` (`colorDirty`); neutral utilities (`New`, `Save Copy As...`, default `BPM` pill, default `R-OUT`, `• OUT ← IN` / `• IN → OUT`, inactive `A/B` Diff) use slate neutrals; `ON` slot LEDs/text/power icons now consistently use `colorActive` green (`BYP` uses muted grey) rather than inheriting category colors.
+  * **Cross-Device `Load` Handling (`PatchEditorController`, `PatchLibraryController`, `PatchLibraryDrawerOrPanel`, `SignalChainStripWidget`):** Offline `Load` preserves the single unsaved-changes confirmation prompt, then auto-switches `connectionController.activeFamily` to match the preset's family (without triggering a blank-patch reset or duplicate prompt) and shows a SnackBar (`Switched device view to <Model>`). Connected `Load` keeps `activeFamily` locked to physical hardware and displays an amber `connected_device_mismatch_banner` naming both models with **`Replace Missing...`** or **`Inspect Compatibility`** actions while preserving existing write-to-pedal guards.
+  * **Automated Verification:** Added `test/features/editor/phase2b_color_and_cross_device_load_test.dart` (6 tests covering offline Line 6 4-slot auto-switch, dirty-state prompt ordering, offline MS-70CDR+ auto-switch, connected same-gen & cross-gen mismatch banners, and consistent ON/BYP LED dot colors). `flutter analyze --no-pub`: **0 issues found**. `flutter test --no-pub`: **694 passing tests** (0 failures).
 - [ ] **Phase 2C — Documentation (`README.md`), Version Bump & Release Prep**
 
 ### 🟢 Release `v1.6.0` (`1.6.0+7`) — ZEM Effects `.ZD2` Offline Database, Cross-Pedal `0x0C`/`0x5F`/`0x60` Remapping & `O`/`A` Collision Auto-Resolution

@@ -183,7 +183,7 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                               const Icon(
                                 Icons.warning_amber_rounded,
                                 size: 16,
-                                color: Colors.amberAccent,
+                                color: StudioTheme.colorWarning,
                               ),
                               const SizedBox(width: 8),
                               Flexible(
@@ -194,7 +194,7 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                   style: const TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Colors.amberAccent,
+                                    color: StudioTheme.colorWarning,
                                   ),
                                 ),
                               ),
@@ -214,9 +214,9 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                   style: TextStyle(fontSize: 11),
                                 ),
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.amberAccent,
+                                  foregroundColor: StudioTheme.colorWarning,
                                   side: const BorderSide(
-                                    color: StudioTheme.colorDirty,
+                                    color: StudioTheme.colorWarning,
                                   ),
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
@@ -257,7 +257,7 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                   style: TextStyle(fontSize: 11),
                                 ),
                                 style: TextButton.styleFrom(
-                                  foregroundColor: Colors.redAccent,
+                                  foregroundColor: StudioTheme.colorDestructive,
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
                                     vertical: 4,
@@ -312,7 +312,7 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                       if (widget.showEffectPickerButton)
                         IconButton(
                           key: const Key('open_effect_picker_button'),
-                          icon: const Icon(Icons.search, size: 20, color: StudioTheme.colorModulation),
+                          icon: const Icon(Icons.search, size: 20, color: StudioTheme.colorPrimaryAction),
                           tooltip: 'Browse Effect Catalog',
                           constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                           onPressed: () async {
@@ -355,12 +355,12 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: _showHidden
-                                  ? StudioTheme.colorModulation.withValues(alpha: 0.2)
+                                  ? StudioTheme.colorPrimaryAction.withValues(alpha: 0.2)
                                   : StudioTheme.surfaceElevated,
                               borderRadius: BorderRadius.circular(4),
                               border: Border.all(
                                 color: _showHidden
-                                    ? StudioTheme.colorModulation
+                                    ? StudioTheme.colorPrimaryAction
                                     : StudioTheme.surfaceBorder,
                               ),
                             ),
@@ -370,8 +370,8 @@ class _SlotInspectorWidgetState extends State<SlotInspectorWidget> {
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
                                 color: _showHidden
-                                    ? StudioTheme.colorModulation
-                                    : Colors.grey.shade400,
+                                    ? StudioTheme.colorPrimaryAction
+                                    : StudioTheme.colorNeutralMuted,
                               ),
                             ),
                           ),

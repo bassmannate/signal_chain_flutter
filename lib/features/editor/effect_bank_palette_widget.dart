@@ -252,7 +252,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 child: Row(
                   children: [
-                    const Icon(Icons.widgets, size: 15, color: StudioTheme.colorModulation),
+                    const Icon(Icons.widgets, size: 15, color: StudioTheme.colorPrimaryAction),
                     const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
@@ -280,7 +280,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                         style: const TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.bold,
-                          color: StudioTheme.colorModulation,
+                          color: StudioTheme.colorPrimaryAction,
                         ),
                       ),
                     ),
@@ -353,7 +353,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(6),
-                      borderSide: const BorderSide(color: StudioTheme.colorModulation),
+                      borderSide: const BorderSide(color: StudioTheme.colorPrimaryAction),
                     ),
                   ),
                   child: DropdownButtonHideUnderline(
@@ -367,7 +367,7 @@ class _EffectBankPaletteWidgetState extends State<EffectBankPaletteWidget> {
                       style: const TextStyle(fontSize: 12, color: Colors.white),
                       items: dynamicCategories.map((cat) {
                         final catColor = cat == 'All'
-                            ? StudioTheme.colorModulation
+                            ? StudioTheme.colorPrimaryAction
                             : StudioTheme.getCategoryColor(cat);
                         return DropdownMenuItem<String>(
                           key: Key('palette_category_item_$cat'),

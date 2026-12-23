@@ -974,7 +974,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
           color: isActive ? StudioTheme.surfaceElevated : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
           border: isActive
-              ? Border.all(color: StudioTheme.colorModulation.withValues(alpha: 0.6))
+              ? Border.all(color: StudioTheme.colorPrimaryAction.withValues(alpha: 0.6))
               : null,
         ),
         child: FittedBox(
@@ -986,7 +986,7 @@ class _SignalChainAppState extends State<SignalChainApp> {
               Icon(
                 icon,
                 size: 16,
-                color: isActive ? StudioTheme.colorModulation : Colors.grey,
+                color: isActive ? StudioTheme.colorPrimaryAction : Colors.grey,
               ),
               const SizedBox(width: 6),
               Text(

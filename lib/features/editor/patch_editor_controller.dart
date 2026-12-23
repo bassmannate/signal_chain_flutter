@@ -618,8 +618,40 @@ class PatchEditorController extends ChangeNotifier {
     createNewPatch(family: nextFamily);
   }
 
+  /// True when connected to hardware whose active family differs from the
+  /// currently loaded patch's target device family.
+  bool get isLoadedPatchDeviceMismatch {
+    final current = _patch;
+    final activeFamily = connectionController.activeFamily;
+    return connectionController.isConnected &&
+        current != null &&
+        current.deviceFamily != DeviceFamily.unknown &&
+        activeFamily != DeviceFamily.unknown &&
+        current.deviceFamily != activeFamily;
+  }
+
+  /// True when connected to hardware from a different hardware generation
+  /// than the currently loaded patch.
+  bool get isLoadedPatchCrossGenerationMismatch =>
+      isLoadedPatchDeviceMismatch &&
+      !_patch!.deviceFamily.isSameGeneration(connectionController.activeFamily);
+
   /// Replaces the active editor patch and resets the dirty flag and edit history.
-  void loadPatch(Patch patch) {
+  ///
+  /// When offline and [autoSwitchFamilyWhenOffline] is true, switches
+  /// [DeviceConnectionController.activeFamily] to match [patch.deviceFamily]
+  /// (when known) without triggering a blank-patch reset or duplicate prompt.
+  /// When connected to hardware, keeps `activeFamily` locked to the pedal.
+  void loadPatch(Patch patch, {bool autoSwitchFamilyWhenOffline = true}) {
+    final targetFamily = patch.deviceFamily;
+    if (autoSwitchFamilyWhenOffline &&
+        !connectionController.isConnected &&
+        targetFamily != DeviceFamily.unknown &&
+        targetFamily != connectionController.activeFamily) {
+      _lastObservedActiveFamily = targetFamily;
+      connectionController.selectDeviceFamily(targetFamily);
+    }
+
     _patch = patch;
     _isDirty = false;
     _selectedSlotIndex = 0;

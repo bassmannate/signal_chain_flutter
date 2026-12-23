@@ -108,7 +108,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                                   Icons.folder,
                                   size: 14,
                                   color: _selectedTabIndex == 0
-                                      ? StudioTheme.colorModulation
+                                      ? StudioTheme.colorPrimaryAction
                                       : Colors.grey,
                                 ),
                                 const SizedBox(width: 4),
@@ -150,7 +150,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                                   Icons.memory,
                                   size: 14,
                                   color: _selectedTabIndex == 1
-                                      ? StudioTheme.colorFilterEq
+                                      ? StudioTheme.colorHardwareAction
                                       : Colors.grey,
                                 ),
                                 const SizedBox(width: 4),
@@ -193,7 +193,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                                     Icons.queue_music,
                                     size: 14,
                                     color: _selectedTabIndex == 2
-                                        ? StudioTheme.colorDynamics
+                                        ? StudioTheme.colorActive
                                         : Colors.grey,
                                   ),
                                   const SizedBox(width: 4),
@@ -250,7 +250,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: Row(
                   children: [
-                    const Icon(Icons.library_music, size: 18, color: StudioTheme.colorModulation),
+                    const Icon(Icons.library_music, size: 18, color: StudioTheme.colorPrimaryAction),
                     const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
@@ -269,7 +269,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       icon: const Icon(
                         Icons.swap_horiz,
                         size: 20,
-                        color: StudioTheme.colorFilterEq,
+                        color: StudioTheme.colorHardwareAction,
                       ),
                       tooltip: 'Open Side-by-Side Bank Manager',
                       padding: EdgeInsets.zero,
@@ -287,7 +287,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       icon: const Icon(
                         Icons.file_upload_outlined,
                         size: 20,
-                        color: StudioTheme.colorModulation,
+                        color: StudioTheme.colorPrimaryAction,
                       ),
                       tooltip: 'Export Library',
                       padding: EdgeInsets.zero,
@@ -309,7 +309,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       icon: const Icon(
                         Icons.file_download_outlined,
                         size: 20,
-                        color: StudioTheme.colorModulation,
+                        color: StudioTheme.colorPrimaryAction,
                       ),
                       tooltip: 'Import Patches (.json, .zptc, .syx)',
                       padding: EdgeInsets.zero,
@@ -329,7 +329,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                         style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: StudioTheme.colorModulation,
+                          color: StudioTheme.colorPrimaryAction,
                         ),
                       ),
                     ),
@@ -386,7 +386,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: StudioTheme.colorModulation),
+                      borderSide: const BorderSide(color: StudioTheme.colorPrimaryAction),
                     ),
                   ),
                   child: DropdownButtonHideUnderline(
@@ -464,11 +464,11 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     return Container(
                       decoration: BoxDecoration(
                         color: isHovering
-                            ? StudioTheme.colorModulation.withValues(alpha: 0.08)
+                            ? StudioTheme.colorPrimaryAction.withValues(alpha: 0.08)
                             : Colors.transparent,
                         border: isHovering
                             ? Border.all(
-                                color: StudioTheme.colorModulation,
+                                color: StudioTheme.colorPrimaryAction,
                                 width: 1.5,
                               )
                             : null,
@@ -544,7 +544,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     leadingIcon: const Icon(
                       Icons.clear_all,
                       size: 16,
-                      color: StudioTheme.colorModulation,
+                      color: StudioTheme.colorPrimaryAction,
                     ),
                     onPressed: () => libraryController.clearTags(),
                     child: const Text(
@@ -580,7 +580,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                     backgroundColor: StudioTheme.surfaceElevated,
                     side: BorderSide(
                       color: selectedTags.isNotEmpty
-                          ? StudioTheme.colorModulation
+                          ? StudioTheme.colorPrimaryAction
                           : StudioTheme.surfaceBorder,
                     ),
                     padding: const EdgeInsets.symmetric(
@@ -606,7 +606,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                         Icons.label_outline,
                         size: 15,
                         color: selectedTags.isNotEmpty
-                            ? StudioTheme.colorModulation
+                            ? StudioTheme.colorPrimaryAction
                             : Colors.grey,
                       ),
                       const SizedBox(width: 6),
@@ -647,7 +647,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
               icon: const Icon(Icons.close, size: 14),
               label: const Text('Clear tags', style: TextStyle(fontSize: 11)),
               style: TextButton.styleFrom(
-                foregroundColor: StudioTheme.colorModulation,
+                foregroundColor: StudioTheme.colorPrimaryAction,
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 minimumSize: const Size(0, 34),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -662,7 +662,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
 
   Widget _buildPatchCard(BuildContext context, Patch patch) {
     final isZoom = patch.deviceFamily.isZoom6E;
-    final deviceColor = isZoom ? StudioTheme.colorDynamics : StudioTheme.colorAmpCab;
+    final deviceColor = isZoom ? StudioTheme.colorActive : StudioTheme.colorHardwareAction;
 
     final card = Container(
       key: Key('preset_card_${patch.id}'),
@@ -754,18 +754,18 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                   icon: const Icon(
                     Icons.save_alt,
                     size: 14,
-                    color: StudioTheme.colorFilterEq,
+                    color: StudioTheme.colorHardwareAction,
                   ),
                   label: const Text(
                     'Write to Slot',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
-                      color: StudioTheme.colorFilterEq,
+                      color: StudioTheme.colorHardwareAction,
                     ),
                   ),
                   style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: StudioTheme.colorFilterEq),
+                    side: const BorderSide(color: StudioTheme.colorHardwareAction),
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -777,8 +777,8 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                 ElevatedButton(
                   key: Key('load_patch_${patch.id}_button'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: StudioTheme.colorModulation.withValues(alpha: 0.2),
-                    foregroundColor: StudioTheme.colorModulation,
+                    backgroundColor: StudioTheme.colorPrimaryAction.withValues(alpha: 0.2),
+                    foregroundColor: StudioTheme.colorPrimaryAction,
                     elevation: 0,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     minimumSize: Size.zero,
@@ -793,11 +793,18 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       actionDescription: 'load "${patch.name}"',
                     );
                     if (!confirmed || !context.mounted) return;
-                    libraryController.loadIntoEditor(patch, editorController);
+                    final switchedFamily = libraryController.loadIntoEditor(
+                      patch,
+                      editorController,
+                    );
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Loaded "${patch.name}" into editor'),
-                        duration: const Duration(seconds: 1),
+                        content: Text(
+                          switchedFamily != null
+                              ? 'Switched device view to ${switchedFamily.displayName}'
+                              : 'Loaded "${patch.name}" into editor',
+                        ),
+                        duration: Duration(seconds: switchedFamily != null ? 2 : 1),
                       ),
                     );
                   },
@@ -849,7 +856,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                         value: 'add_to_setlist',
                         child: const Row(
                           children: [
-                            Icon(Icons.playlist_add, size: 17, color: StudioTheme.colorDynamics),
+                            Icon(Icons.playlist_add, size: 17, color: StudioTheme.colorActive),
                             SizedBox(width: 10),
                             Text('Add to Setlist'),
                           ],
@@ -895,9 +902,9 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
                       value: 'delete',
                       child: const Row(
                         children: [
-                          Icon(Icons.delete_outline, size: 17, color: Colors.redAccent),
+                          Icon(Icons.delete_outline, size: 17, color: StudioTheme.colorDestructive),
                           SizedBox(width: 10),
-                          Text('Delete Preset', style: TextStyle(color: Colors.redAccent)),
+                          Text('Delete Preset', style: TextStyle(color: StudioTheme.colorDestructive)),
                         ],
                       ),
                     ),
@@ -1008,7 +1015,7 @@ class _PatchLibraryDrawerOrPanelState extends State<PatchLibraryDrawerOrPanel> {
             ),
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+              style: TextButton.styleFrom(foregroundColor: StudioTheme.colorDestructive),
               child: const Text('Delete'),
             ),
           ],

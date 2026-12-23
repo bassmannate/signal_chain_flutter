@@ -231,7 +231,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                             ),
                             focusedBorder: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(6),
-                              borderSide: const BorderSide(color: StudioTheme.colorModulation),
+                              borderSide: const BorderSide(color: StudioTheme.colorPrimaryAction),
                             ),
                           ),
                           onChanged: (val) {
@@ -296,8 +296,8 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                           ),
                         ),
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: StudioTheme.colorFilterEq,
-                          side: const BorderSide(color: StudioTheme.colorFilterEq),
+                          foregroundColor: StudioTheme.colorNeutralText,
+                          side: const BorderSide(color: StudioTheme.colorNeutralBorder),
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                           minimumSize: Size.zero,
                           visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
@@ -319,8 +319,8 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                             ),
                           ),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: StudioTheme.colorModulation,
-                            side: const BorderSide(color: StudioTheme.colorModulation),
+                            foregroundColor: StudioTheme.colorPrimaryAction,
+                            side: const BorderSide(color: StudioTheme.colorPrimaryAction),
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                             minimumSize: Size.zero,
                             visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
@@ -338,7 +338,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                           icon: const Icon(
                             Icons.copy,
                             size: 16,
-                            color: StudioTheme.colorFilterEq,
+                            color: StudioTheme.colorNeutralText,
                           ),
                           tooltip: 'Save Copy As...',
                           padding: const EdgeInsets.all(4),
@@ -354,18 +354,18 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                           icon: const Icon(
                             Icons.copy,
                             size: 14,
-                            color: StudioTheme.colorFilterEq,
+                            color: StudioTheme.colorNeutralText,
                           ),
                           label: const Text(
                             'Save Copy As...',
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
-                              color: StudioTheme.colorFilterEq,
+                              color: StudioTheme.colorNeutralText,
                             ),
                           ),
                           style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: StudioTheme.colorFilterEq),
+                            side: const BorderSide(color: StudioTheme.colorNeutralBorder),
                             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -384,18 +384,18 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                         icon: const Icon(
                           Icons.save_alt,
                           size: 14,
-                          color: StudioTheme.colorModulation,
+                          color: StudioTheme.colorHardwareAction,
                         ),
                         label: const Text(
                           'Write to Pedal...',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
-                            color: StudioTheme.colorModulation,
+                            color: StudioTheme.colorHardwareAction,
                           ),
                         ),
                         style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: StudioTheme.colorModulation),
+                          side: const BorderSide(color: StudioTheme.colorHardwareAction),
                           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
                           minimumSize: Size.zero,
                           visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
@@ -419,7 +419,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.speed, size: 15, color: StudioTheme.colorFilterEq),
+        const Icon(Icons.speed, size: 15, color: StudioTheme.colorNeutralMuted),
         const SizedBox(width: 2),
         IconButton(
           key: const Key('tempo_decrement_button'),
@@ -466,7 +466,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                           ),
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: StudioTheme.colorFilterEq.withValues(alpha: 0.7)),
+                            border: Border.all(color: StudioTheme.colorPrimaryAction.withValues(alpha: 0.7)),
                           ),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -488,7 +488,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                                     style: const TextStyle(
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.bold,
-                                      color: StudioTheme.colorFilterEq,
+                                      color: StudioTheme.colorPrimaryAction,
                                     ),
                                   ),
                                 ],
@@ -498,9 +498,9 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                                   trackHeight: 3,
                                   thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
                                   overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                                  activeTrackColor: StudioTheme.colorFilterEq,
+                                  activeTrackColor: StudioTheme.colorPrimaryAction,
                                   inactiveTrackColor: StudioTheme.surfaceBorder,
-                                  thumbColor: StudioTheme.colorFilterEq,
+                                  thumbColor: StudioTheme.colorPrimaryAction,
                                 ),
                                 child: Slider(
                                   key: const Key('patch_tempo_slider'),
@@ -542,7 +542,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                     decoration: BoxDecoration(
                       color: StudioTheme.surface,
                       borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: StudioTheme.colorFilterEq),
+                      border: Border.all(color: StudioTheme.colorPrimaryAction),
                     ),
                     child: TextField(
                       key: const Key('patch_tempo_textfield'),
@@ -560,7 +560,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
-                        color: StudioTheme.colorFilterEq,
+                        color: StudioTheme.colorPrimaryAction,
                       ),
                       decoration: const InputDecoration(
                         isDense: true,
@@ -599,7 +599,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
-                              color: StudioTheme.colorFilterEq,
+                              color: StudioTheme.colorNeutralText,
                             ),
                           ),
                         ),
@@ -676,7 +676,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
             borderRadius: BorderRadius.circular(6),
             border: Border.all(
               color: hasDiff
-                  ? StudioTheme.colorModulation.withValues(alpha: 0.7)
+                  ? StudioTheme.colorPrimaryAction.withValues(alpha: 0.7)
                   : StudioTheme.surfaceBorder,
             ),
           ),
@@ -700,12 +700,12 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                         _ComparePill(
                           label: 'A',
                           isActive: activeSlot == CompareSlot.a,
-                          accentColor: StudioTheme.colorDynamics,
+                          accentColor: StudioTheme.colorActive,
                         ),
                         _ComparePill(
                           label: 'B',
                           isActive: activeSlot == CompareSlot.b,
-                          accentColor: StudioTheme.colorModulation,
+                          accentColor: StudioTheme.colorPrimaryAction,
                         ),
                       ],
                     ),
@@ -740,7 +740,9 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                         Icon(
                           Icons.compare_arrows,
                           size: 14,
-                          color: hasDiff ? StudioTheme.colorFilterEq : Colors.grey,
+                          color: hasDiff
+                              ? StudioTheme.colorPrimaryAction
+                              : StudioTheme.colorNeutralMuted,
                         ),
                         const SizedBox(width: 3),
                         Text(
@@ -748,7 +750,9 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w600,
-                            color: hasDiff ? StudioTheme.colorFilterEq : Colors.grey,
+                            color: hasDiff
+                                ? StudioTheme.colorPrimaryAction
+                                : StudioTheme.colorNeutralMuted,
                           ),
                         ),
                       ],
@@ -841,7 +845,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
         messenger.showSnackBar(
           SnackBar(
             content: Text('Failed to save to library: $e'),
-            backgroundColor: Colors.redAccent,
+            backgroundColor: StudioTheme.colorDestructive,
           ),
         );
       }
@@ -876,7 +880,7 @@ class _PatchMetadataHeaderWidgetState extends State<PatchMetadataHeaderWidget> {
               ? 'Saved copy "${copy.name}" to library'
               : (widget.controller.errorMessage ?? 'No active patch or library attached'),
         ),
-        backgroundColor: copy != null ? StudioTheme.surfaceElevated : Colors.redAccent,
+        backgroundColor: copy != null ? StudioTheme.surfaceElevated : StudioTheme.colorDestructive,
       ),
     );
   }

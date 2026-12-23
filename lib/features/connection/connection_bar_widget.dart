@@ -216,14 +216,14 @@ class ConnectionBarWidget extends StatelessWidget {
                     child: OutlinedButton(
                       key: const Key('palette_custom_effects_button'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: StudioTheme.colorCustom,
+                        foregroundColor: StudioTheme.colorHardwareAction,
                         backgroundColor: customCount > 0
-                            ? StudioTheme.colorCustom.withValues(alpha: 0.14)
+                            ? StudioTheme.colorHardwareAction.withValues(alpha: 0.14)
                             : null,
                         side: BorderSide(
                           color: customCount > 0
-                              ? StudioTheme.colorCustom
-                              : StudioTheme.colorCustom.withValues(alpha: 0.65),
+                              ? StudioTheme.colorHardwareAction
+                              : StudioTheme.colorHardwareAction.withValues(alpha: 0.65),
                         ),
                         padding: isCompact
                             ? const EdgeInsets.symmetric(
@@ -252,7 +252,7 @@ class ConnectionBarWidget extends StatelessWidget {
                           const Icon(
                             Icons.extension,
                             size: 15,
-                            color: StudioTheme.colorCustom,
+                            color: StudioTheme.colorHardwareAction,
                           ),
                           const SizedBox(width: 5),
                           const Text(
@@ -260,7 +260,7 @@ class ConnectionBarWidget extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: StudioTheme.colorCustom,
+                              color: StudioTheme.colorHardwareAction,
                             ),
                           ),
                           if (customCount > 0) ...[
@@ -272,7 +272,7 @@ class ConnectionBarWidget extends StatelessWidget {
                                 vertical: 1,
                               ),
                               decoration: BoxDecoration(
-                                color: StudioTheme.colorCustom,
+                                color: StudioTheme.colorHardwareAction,
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
@@ -301,8 +301,8 @@ class ConnectionBarWidget extends StatelessWidget {
                   Icons.graphic_eq,
                   size: isCompact ? 15 : 16,
                   color: connectionController.isTunerActive
-                      ? Colors.amberAccent
-                      : Colors.white70,
+                      ? StudioTheme.colorWarning
+                      : StudioTheme.colorNeutralText,
                 ),
                 label: Text(
                   'Tuner',
@@ -310,20 +310,20 @@ class ConnectionBarWidget extends StatelessWidget {
                     fontSize: isCompact ? 11 : 12,
                     fontWeight: FontWeight.w600,
                     color: connectionController.isTunerActive
-                        ? Colors.amberAccent
-                        : Colors.white70,
+                        ? StudioTheme.colorWarning
+                        : StudioTheme.colorNeutralText,
                   ),
                 ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: connectionController.isTunerActive
-                      ? Colors.amberAccent
-                      : Colors.white70,
+                      ? StudioTheme.colorWarning
+                      : StudioTheme.colorNeutralText,
                   backgroundColor: connectionController.isTunerActive
-                      ? Colors.amberAccent.withValues(alpha: 0.22)
+                      ? StudioTheme.colorWarning.withValues(alpha: 0.22)
                       : Colors.transparent,
                   side: BorderSide(
                     color: connectionController.isTunerActive
-                        ? Colors.amberAccent
+                        ? StudioTheme.colorWarning
                         : StudioTheme.surfaceBorder,
                   ),
                   padding: isCompact
@@ -366,11 +366,11 @@ class ConnectionBarWidget extends StatelessWidget {
                         : 'Stage Mode',
                   ),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: StudioTheme.colorDynamics,
+                    foregroundColor: StudioTheme.colorActive,
                     backgroundColor: setlistController!.isPerformanceModeActive
-                        ? StudioTheme.colorDynamics.withValues(alpha: 0.16)
+                        ? StudioTheme.colorActive.withValues(alpha: 0.16)
                         : null,
-                    side: const BorderSide(color: StudioTheme.colorDynamics),
+                    side: const BorderSide(color: StudioTheme.colorActive),
                     padding: buttonPadding,
                     visualDensity: isCompact
                         ? VisualDensity.compact
@@ -490,9 +490,9 @@ class ConnectionBarWidget extends StatelessWidget {
           key: const Key('effect_scan_status_pill'),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: StudioTheme.colorCustom.withValues(alpha: 0.14),
+            color: StudioTheme.colorHardwareAction.withValues(alpha: 0.14),
             border: Border.all(
-              color: StudioTheme.colorCustom.withValues(alpha: 0.7),
+              color: StudioTheme.colorHardwareAction.withValues(alpha: 0.7),
               width: 1,
             ),
             borderRadius: BorderRadius.circular(12),
@@ -505,7 +505,7 @@ class ConnectionBarWidget extends StatelessWidget {
                 height: 10,
                 child: CircularProgressIndicator(
                   strokeWidth: 1.6,
-                  color: StudioTheme.colorCustom,
+                  color: StudioTheme.colorHardwareAction,
                 ),
               ),
               const SizedBox(width: 6),
@@ -518,7 +518,7 @@ class ConnectionBarWidget extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w600,
-                    color: StudioTheme.colorCustom,
+                    color: StudioTheme.colorHardwareAction,
                   ),
                 ),
               ),
@@ -552,9 +552,9 @@ class ConnectionBarWidget extends StatelessWidget {
         key: const Key('onboard_effects_summary_pill'),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
-          color: StudioTheme.colorCustom.withValues(alpha: 0.12),
+          color: StudioTheme.colorHardwareAction.withValues(alpha: 0.12),
           border: Border.all(
-            color: StudioTheme.colorCustom.withValues(alpha: 0.6),
+            color: StudioTheme.colorHardwareAction.withValues(alpha: 0.6),
             width: 1,
           ),
           borderRadius: BorderRadius.circular(12),
@@ -565,7 +565,7 @@ class ConnectionBarWidget extends StatelessWidget {
             const Icon(
               Icons.extension,
               size: 11,
-              color: StudioTheme.colorCustom,
+              color: StudioTheme.colorHardwareAction,
             ),
             const SizedBox(width: 4),
             Text(
@@ -573,7 +573,7 @@ class ConnectionBarWidget extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w600,
-                color: StudioTheme.colorCustom,
+                color: StudioTheme.colorHardwareAction,
               ),
             ),
           ],

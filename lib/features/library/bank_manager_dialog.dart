@@ -68,7 +68,7 @@ Widget buildPresetDragFeedback(String title, String subtitle) {
       decoration: BoxDecoration(
         color: StudioTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: StudioTheme.colorModulation, width: 1.5),
+        border: Border.all(color: StudioTheme.colorPrimaryAction, width: 1.5),
         boxShadow: const [
           BoxShadow(color: Colors.black54, blurRadius: 10, offset: Offset(0, 4)),
         ],
@@ -76,7 +76,7 @@ Widget buildPresetDragFeedback(String title, String subtitle) {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.drag_indicator, size: 16, color: StudioTheme.colorModulation),
+          const Icon(Icons.drag_indicator, size: 16, color: StudioTheme.colorPrimaryAction),
           const SizedBox(width: 6),
           Expanded(
             child: Column(
@@ -122,7 +122,7 @@ Future<void> showGenerationIncompatibleDialog(
       backgroundColor: StudioTheme.surfaceElevated,
       title: const Row(
         children: [
-          Icon(Icons.info_outline, color: Colors.orangeAccent, size: 22),
+          Icon(Icons.info_outline, color: StudioTheme.colorWarning, size: 22),
           SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -171,7 +171,7 @@ Future<bool> confirmDeviceMismatchDrop(
       backgroundColor: StudioTheme.surfaceElevated,
       title: const Row(
         children: [
-          Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent, size: 22),
+          Icon(Icons.warning_amber_rounded, color: StudioTheme.colorWarning, size: 22),
           SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -197,7 +197,7 @@ Future<bool> confirmDeviceMismatchDrop(
         ElevatedButton(
           key: const Key('mismatch_drop_confirm_button'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.orangeAccent,
+            backgroundColor: StudioTheme.colorWarning,
             foregroundColor: Colors.black,
           ),
           onPressed: () => Navigator.of(ctx).pop(true),
@@ -240,7 +240,7 @@ Future<bool> handleLibraryPatchDropToSlot(
             content: Text(
               'Blocked: Cannot write ${payload.patch.deviceFamily.displayName} patch to ${targetFamily.displayName}.',
             ),
-            backgroundColor: Colors.redAccent,
+            backgroundColor: StudioTheme.colorDestructive,
           ),
         );
       }
@@ -289,7 +289,7 @@ Future<bool> handleLibraryPatchDropToSlot(
             ? 'Wrote "${patchToWrite.name}" to hardware slot #$padded'
             : (editorController.errorMessage ?? 'Failed to write to hardware slot #$padded'),
       ),
-      backgroundColor: ok ? StudioTheme.surfaceElevated : Colors.redAccent,
+      backgroundColor: ok ? StudioTheme.surfaceElevated : StudioTheme.colorDestructive,
     ),
   );
   return ok;
@@ -491,7 +491,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.swap_horiz, color: StudioTheme.colorFilterEq, size: 20),
+              const Icon(Icons.swap_horiz, color: StudioTheme.colorHardwareAction, size: 20),
               const SizedBox(width: 8),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -523,8 +523,8 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                 icon: const Icon(Icons.playlist_play, size: 16),
                 label: const Text('Restore Bank...', style: TextStyle(fontSize: 12)),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: StudioTheme.colorFilterEq,
-                  side: const BorderSide(color: StudioTheme.colorFilterEq),
+                  foregroundColor: StudioTheme.colorHardwareAction,
+                  side: const BorderSide(color: StudioTheme.colorHardwareAction),
                   visualDensity: VisualDensity.compact,
                 ),
                 onPressed: (!isConnected || isRestoring)
@@ -549,11 +549,11 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                 ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor:
-                      isSyncing ? Colors.orangeAccent : StudioTheme.colorModulation,
+                      isSyncing ? StudioTheme.colorWarning : StudioTheme.colorHardwareAction,
                   side: BorderSide(
                     color: isSyncing
-                        ? Colors.orangeAccent
-                        : StudioTheme.colorModulation,
+                        ? StudioTheme.colorWarning
+                        : StudioTheme.colorHardwareAction,
                   ),
                   visualDensity: VisualDensity.compact,
                 ),
@@ -605,7 +605,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                       : null,
                   backgroundColor: StudioTheme.surfaceBorder,
                   valueColor: const AlwaysStoppedAnimation<Color>(
-                    StudioTheme.colorFilterEq,
+                    StudioTheme.colorHardwareAction,
                   ),
                   minHeight: 5,
                 ),
@@ -615,10 +615,10 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
           const SizedBox(width: 10),
           TextButton.icon(
             key: const Key('bank_manager_cancel_restore_button'),
-            icon: const Icon(Icons.stop, size: 15, color: Colors.orangeAccent),
+            icon: const Icon(Icons.stop, size: 15, color: StudioTheme.colorWarning),
             label: const Text(
               'Cancel',
-              style: TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              style: TextStyle(color: StudioTheme.colorWarning, fontSize: 12),
             ),
             onPressed: editor.cancelBankRestore,
           ),
@@ -646,10 +646,10 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
         return Container(
           decoration: BoxDecoration(
             color: isHovering
-                ? StudioTheme.colorModulation.withValues(alpha: 0.08)
+                ? StudioTheme.colorPrimaryAction.withValues(alpha: 0.08)
                 : Colors.transparent,
             border: isHovering
-                ? Border.all(color: StudioTheme.colorModulation, width: 1.5)
+                ? Border.all(color: StudioTheme.colorPrimaryAction, width: 1.5)
                 : null,
           ),
           child: Column(
@@ -690,20 +690,20 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                   margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: StudioTheme.colorModulation.withValues(alpha: 0.16),
+                    color: StudioTheme.colorPrimaryAction.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: StudioTheme.colorModulation),
+                    border: Border.all(color: StudioTheme.colorPrimaryAction),
                   ),
                   child: const Row(
                     children: [
-                      Icon(Icons.save_alt, size: 15, color: StudioTheme.colorModulation),
+                      Icon(Icons.save_alt, size: 15, color: StudioTheme.colorPrimaryAction),
                       SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           'Drop hardware slot here to save a copy in Local Library',
                           style: TextStyle(
                             fontSize: 11,
-                            color: StudioTheme.colorModulation,
+                            color: StudioTheme.colorPrimaryAction,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -818,9 +818,9 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
         borderRadius: BorderRadius.circular(6),
         side: BorderSide(
           color: isCrossGen
-              ? Colors.redAccent.withValues(alpha: 0.55)
+              ? StudioTheme.colorDestructive.withValues(alpha: 0.55)
               : isMismatch
-                  ? Colors.orangeAccent.withValues(alpha: 0.45)
+                  ? StudioTheme.colorWarning.withValues(alpha: 0.45)
                   : StudioTheme.surfaceBorder,
         ),
       ),
@@ -854,9 +854,9 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                     style: TextStyle(
                       fontSize: 10,
                       color: isCrossGen
-                          ? Colors.redAccent
+                          ? StudioTheme.colorDestructive
                           : isMismatch
-                              ? Colors.orangeAccent
+                              ? StudioTheme.colorWarning
                               : Colors.grey,
                     ),
                   ),
@@ -910,7 +910,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                   fontSize: 11,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 1.0,
-                  color: StudioTheme.colorFilterEq,
+                  color: StudioTheme.colorHardwareAction,
                 ),
               ),
               const SizedBox(width: 6),
@@ -923,7 +923,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                 ),
                 child: Text(
                   '${slots.length}',
-                  style: const TextStyle(fontSize: 10, color: StudioTheme.colorFilterEq),
+                  style: const TextStyle(fontSize: 10, color: StudioTheme.colorHardwareAction),
                 ),
               ),
             ],
@@ -1007,23 +1007,23 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
             hoverPayload.patch.deviceFamily != activeFamily;
 
         final borderColor = isCrossGenHover
-            ? Colors.redAccent
+            ? StudioTheme.colorDestructive
             : isMismatchHover
-                ? Colors.orangeAccent
+                ? StudioTheme.colorWarning
                 : isHovering
-                    ? StudioTheme.colorFilterEq
+                    ? StudioTheme.colorHardwareAction
                     : isActive
-                        ? StudioTheme.colorFilterEq
+                        ? StudioTheme.colorHardwareAction
                         : StudioTheme.surfaceBorder;
 
         final card = Card(
           key: Key('bank_manager_slot_${slot.index}'),
           color: isHovering
               ? (isCrossGenHover
-                  ? Colors.redAccent.withValues(alpha: 0.14)
+                  ? StudioTheme.colorDestructive.withValues(alpha: 0.14)
                   : isMismatchHover
-                      ? Colors.orangeAccent.withValues(alpha: 0.14)
-                      : StudioTheme.colorFilterEq.withValues(alpha: 0.14))
+                      ? StudioTheme.colorWarning.withValues(alpha: 0.14)
+                      : StudioTheme.colorHardwareAction.withValues(alpha: 0.14))
               : isActive
                   ? StudioTheme.surfaceBorder
                   : StudioTheme.surfaceElevated,
@@ -1049,7 +1049,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                         borderRadius: BorderRadius.circular(4),
                         border: Border.all(
                           color: isActive
-                              ? StudioTheme.colorFilterEq
+                              ? StudioTheme.colorHardwareAction
                               : StudioTheme.surfaceBorder,
                         ),
                       ),
@@ -1060,7 +1060,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                           fontFamily: 'monospace',
                           fontWeight: FontWeight.bold,
                           color: isActive
-                              ? StudioTheme.colorFilterEq
+                              ? StudioTheme.colorHardwareAction
                               : Colors.white70,
                         ),
                       ),
@@ -1100,7 +1100,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                       icon: const Icon(
                         Icons.play_arrow,
                         size: 16,
-                        color: StudioTheme.colorFilterEq,
+                        color: StudioTheme.colorHardwareAction,
                       ),
                       tooltip: 'Load into Editor',
                       visualDensity: VisualDensity.compact,
@@ -1134,7 +1134,7 @@ class _BankManagerDialogState extends State<BankManagerDialog> {
                           : 'Device mismatch: ${hoverPayload.patch.deviceFamily.displayName} → ${activeFamily.displayName}',
                       style: TextStyle(
                         fontSize: 10,
-                        color: isCrossGenHover ? Colors.redAccent : Colors.orangeAccent,
+                        color: isCrossGenHover ? StudioTheme.colorDestructive : StudioTheme.colorWarning,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
